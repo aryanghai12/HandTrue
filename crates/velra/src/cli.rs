@@ -1069,34 +1069,36 @@ fn cmd_inspect(
 /// Best-effort network-filesystem detection (WAL is unreliable there).
 fn on_network_fs(path: &Path) -> bool {
     let display = path.to_string_lossy();
-    if display.starts_with("\\\\") || display.starts_with("//") {
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else {
-            return false;
+    display.starts_with("\\\\") || display.starts_with("//") || on_network_mount(&display)
+}
+
+/// Whether the mount holding `path` is a network one, from `/proc/mounts`.
+#[cfg(target_os = "linux")]
+fn on_network_mount(path: &str) -> bool {
+    let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else {
+        return false;
+    };
+    let mut best: Option<(usize, String)> = None;
+    for line in mounts.lines() {
+        let mut parts = line.split_whitespace();
+        let (_dev, mount, fstype) = (parts.next(), parts.next(), parts.next());
+        let (Some(mount), Some(fstype)) = (mount, fstype) else {
+            continue;
         };
-        let mut best: Option<(usize, String)> = None;
-        for line in mounts.lines() {
-            let mut parts = line.split_whitespace();
-            let (_dev, mount, fstype) = (parts.next(), parts.next(), parts.next());
-            let (Some(mount), Some(fstype)) = (mount, fstype) else {
-                continue;
-            };
-            if display.starts_with(mount) && best.as_ref().is_none_or(|(len, _)| mount.len() > *len)
-            {
-                best = Some((mount.len(), fstype.to_string()));
-            }
+        if path.starts_with(mount) && best.as_ref().is_none_or(|(len, _)| mount.len() > *len) {
+            best = Some((mount.len(), fstype.to_string()));
         }
-        best.is_some_and(|(_, fs)| {
-            matches!(
-                fs.as_str(),
-                "nfs" | "nfs4" | "cifs" | "smbfs" | "afpfs" | "fuse.sshfs" | "9p"
-            )
-        })
     }
-    #[cfg(not(target_os = "linux"))]
+    best.is_some_and(|(_, fs)| {
+        matches!(
+            fs.as_str(),
+            "nfs" | "nfs4" | "cifs" | "smbfs" | "afpfs" | "fuse.sshfs" | "9p"
+        )
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn on_network_mount(_path: &str) -> bool {
     false
 }
 
