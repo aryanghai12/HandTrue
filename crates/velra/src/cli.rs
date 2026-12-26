@@ -1085,7 +1085,11 @@ fn on_network_mount(path: &str) -> bool {
         let (Some(mount), Some(fstype)) = (mount, fstype) else {
             continue;
         };
-        if path.starts_with(mount) && best.as_ref().is_none_or(|(len, _)| mount.len() > *len) {
+        // `/mnt/nfs` does not hold `/mnt/nfs2/home`.
+        let under = path
+            .strip_prefix(mount)
+            .is_some_and(|rest| mount.ends_with('/') || rest.is_empty() || rest.starts_with('/'));
+        if under && best.as_ref().is_none_or(|(len, _)| mount.len() > *len) {
             best = Some((mount.len(), fstype.to_string()));
         }
     }

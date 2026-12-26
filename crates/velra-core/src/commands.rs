@@ -25,8 +25,10 @@ fn classify_words(words: &[String]) -> CommandKind {
     match w0.as_str() {
         "pytest" | "py.test" | "jest" | "vitest" | "mocha" | "rspec" | "phpunit" | "tox"
         | "nox" | "ctest" => Test,
-        "python" | "python3" | "py" => {
-            if arg(1) == "-m" && matches!(arg(2), "pytest" | "unittest") {
+        _ if is_python(&w0) => {
+            if (arg(1) == "-m" && matches!(arg(2), "pytest" | "unittest"))
+                || (arg(1).rsplit(['/', '\\']).next() == Some("manage.py") && arg(2) == "test")
+            {
                 Test
             } else {
                 Other
@@ -34,7 +36,8 @@ fn classify_words(words: &[String]) -> CommandKind {
         }
         "npm" | "pnpm" | "yarn" | "bun" => {
             let (a, b) = (arg(1), arg(2));
-            if a == "test" || (a == "run" && b == "test") || (w0 == "npm" && a == "t") {
+            let script = if a == "run" { b } else { a };
+            if script == "test" || script.starts_with("test:") || (w0 == "npm" && a == "t") {
                 Test
             } else if a == "build" || (a == "run" && b == "build") {
                 Build
@@ -44,7 +47,7 @@ fn classify_words(words: &[String]) -> CommandKind {
         }
         "deno" if arg(1) == "test" => Test,
         "node" if has("--test") => Test,
-        "cargo" => match arg(1) {
+        "cargo" => match arg(1 + usize::from(arg(1).starts_with('+'))) {
             "test" | "nextest" => Test,
             "build" | "check" => Build,
             "clippy" => Lint,
@@ -85,6 +88,7 @@ fn classify_words(words: &[String]) -> CommandKind {
             "build" => Build,
             _ => Other,
         },
+        "just" if arg(1) == "test" => Test,
         "make" => {
             if has("test") {
                 return Test;
@@ -107,6 +111,14 @@ fn classify_words(words: &[String]) -> CommandKind {
         "git" => Git,
         _ => Other,
     }
+}
+
+/// `python`, `python3`, `python3.12`, `py`.
+fn is_python(exe: &str) -> bool {
+    exe == "py"
+        || exe
+            .strip_prefix("python")
+            .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
 /// `sub` without the brackets of a group it opens or closes: the parts of
@@ -273,19 +285,29 @@ pub fn outcome(i: OutcomeInput<'_>) -> Outcome {
         };
     }
     let line = runner::line(i.command, i.kind);
+    let reading = (i.kind == CommandKind::Test)
+        .then(|| runner::read(i.output, i.command, &line))
+        .flatten();
     if failed && line.fail_proves {
-        return Outcome::Fail;
+        // A line that failed without a single test running says nothing about
+        // the tests.
+        let nothing_ran = reading == Some(Reading::NothingRan)
+            || (reading.is_none() && runner::never_started(i.output, i.exit_code));
+        return if nothing_ran {
+            Outcome::Unknown
+        } else {
+            Outcome::Fail
+        };
     }
     if i.background || line.no_run {
         return Outcome::Unknown;
     }
-    let reading = (i.kind == CommandKind::Test)
-        .then(|| runner::read(i.output, i.command, &line))
-        .flatten();
     match reading {
         Some(Reading::Passed) => return Outcome::Pass,
         Some(Reading::Failed) => return Outcome::Fail,
         Some(Reading::NothingRan) => return Outcome::Unknown,
+        // Whatever the output holds may be the earlier command's.
+        None if failed && line.gated => return Outcome::Unknown,
         None => {}
     }
     let text = without_zero_counts(i.output);
@@ -554,6 +576,103 @@ pub fn mentioned_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn failed_run(command: &str, code: i64, output: &str) -> Outcome {
+        outcome(OutcomeInput {
+            kind: classify(command).kind,
+            command,
+            failure_event: true,
+            success_event: false,
+            exit_code: Some(code),
+            interrupted: false,
+            background: false,
+            output,
+        })
+    }
+
+    #[test]
+    fn a_line_that_failed_before_its_tests_is_not_a_failing_test() {
+        use Outcome::{Fail, Unknown};
+        for (command, code, output, want) in [
+            (
+                "npm run lint && npm test",
+                1,
+                "2 problems (2 errors)",
+                Unknown,
+            ),
+            (
+                "tsc --noEmit && npx jest",
+                2,
+                "a.ts(1,2): error TS2322: no",
+                Unknown,
+            ),
+            (
+                "npm run lint && pytest",
+                1,
+                "1 failed, 2 passed in 0.10s",
+                Fail,
+            ),
+            (
+                "cd nope && pytest",
+                1,
+                "bash: line 1: cd: nope: No such file or directory",
+                Unknown,
+            ),
+            (
+                "cd nope && pytest",
+                1,
+                "(eval):cd:1: no such file or directory: nope",
+                Unknown,
+            ),
+            ("cd web && npm test", 1, "expected 1 to be 2", Fail),
+            ("make build; pytest", 1, "boom", Fail),
+            ("pytest", 127, "bash: pytest: command not found", Unknown),
+            ("npm test", 1, "npm error Missing script: \"test\"", Unknown),
+            (
+                "python3 -m pytest",
+                1,
+                "/usr/bin/python3: No module named pytest",
+                Unknown,
+            ),
+            ("pytest -k nope", 5, "3 deselected in 0.01s", Unknown),
+            ("pytest gone.py", 4, "no tests ran in 0.00s", Unknown),
+            (
+                "pytest",
+                1,
+                "1 failed in 0.10s\nbash: x: command not found",
+                Fail,
+            ),
+            ("cargo test", 101, "error: could not compile `x`", Fail),
+        ] {
+            assert_eq!(
+                failed_run(command, code, output),
+                want,
+                "{command}: {output}"
+            );
+        }
+    }
+
+    #[test]
+    fn more_spellings_of_a_test_run() {
+        for c in [
+            "python3.12 -m pytest -q",
+            "cargo +nightly test",
+            "npm run test:unit",
+            "python manage.py test app",
+            "xvfb-run -a pytest",
+            "just test",
+        ] {
+            assert_eq!(classify(c).kind, CommandKind::Test, "{c}");
+        }
+        for c in [
+            "cat > run.sh <<'EOF'\npytest -q\nEOF",
+            "python3 test.py",
+            "npm run testimonials",
+        ] {
+            assert_eq!(classify(c).kind, CommandKind::Other, "{c}");
+        }
+    }
+
     use CommandKind::*;
 
     #[test]

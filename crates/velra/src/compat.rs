@@ -445,9 +445,15 @@ mod tests {
             std::env::join_paths([PathBuf::from(""), PathBuf::from("."), bin.clone()]).unwrap();
         assert_eq!(find_claude(Some(&joined)), Some(bin.join(name)));
         assert_eq!(find_claude(None), None);
-        assert_eq!(
-            claude_version(&bin.join(name), Duration::from_secs(20)),
-            Some(Version::new(2, 1, 300))
-        );
+        // Linux refuses to execute a file another process still has open for
+        // writing, and a test thread that forks while this one writes the
+        // script holds it open until its own exec.
+        let version = (0..50).find_map(|_| {
+            claude_version(&bin.join(name), Duration::from_secs(20)).or_else(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                None
+            })
+        });
+        assert_eq!(version, Some(Version::new(2, 1, 300)));
     }
 }

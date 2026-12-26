@@ -136,7 +136,7 @@ INSTALLED_VERSION="$(printf '%s' "$VERSION_OUT" | awk '{print $2}')"
 add_path_line() {
   rc="$1"
   line="$2"
-  [ -f "$rc" ] || return 0
+  [ -f "$rc" ] || return 1
   if grep -Fq '# added by velra' "$rc" 2>/dev/null; then
     return 0
   fi
@@ -149,14 +149,16 @@ if [ "${VELRA_NO_MODIFY_PATH:-0}" != "1" ]; then
     *":$BIN_DIR:"*) ;;
     *)
       shell_name="$(basename "${SHELL:-sh}")"
+      # A shell whose startup file does not exist yet is told what to add.
       case "$shell_name" in
         zsh)  add_path_line "${ZDOTDIR:-$HOME}/.zshrc" "export PATH=\"$BIN_DIR:\$PATH\"" ;;
         bash) add_path_line "$HOME/.bashrc" "export PATH=\"$BIN_DIR:\$PATH\"" ||
               add_path_line "$HOME/.bash_profile" "export PATH=\"$BIN_DIR:\$PATH\"" ;;
         fish) mkdir -p "$HOME/.config/fish"
+              touch "$HOME/.config/fish/config.fish"
               add_path_line "$HOME/.config/fish/config.fish" "set -gx PATH $BIN_DIR \$PATH" ;;
         *)    add_path_line "$HOME/.profile" "export PATH=\"$BIN_DIR:\$PATH\"" ;;
-      esac
+      esac || say "  $BIN_DIR is not on your PATH. Add it in your shell's startup file."
       ;;
   esac
 fi

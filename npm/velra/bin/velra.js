@@ -120,7 +120,14 @@ function get(url, redirectsLeft = 5) {
             reject(new VelraError(`velra: too many redirects for ${url}`));
             return;
           }
-          resolve(get(new URL(res.headers.location, parsed).toString(), redirectsLeft - 1));
+          const next = new URL(res.headers.location, parsed);
+          // The checksum travels the same way as the archive, so it is no
+          // protection once either is fetched in the clear.
+          if (parsed.protocol === "https:" && next.protocol !== "https:") {
+            reject(new VelraError(`velra: refusing a redirect from https to ${next.protocol} (${url})`));
+            return;
+          }
+          resolve(get(next.toString(), redirectsLeft - 1));
           return;
         }
         if (status !== 200) {
@@ -260,7 +267,7 @@ async function download(triple, fmt, dest) {
     fail(
       `${e.message}\n` +
         `velra: could not download the ${triple} binary.\n` +
-        `Check your network, or install another way: ${HOMEPAGE}#quickstart`
+        `Check your network, or install another way: ${HOMEPAGE}#quick-start`
     );
   }
 

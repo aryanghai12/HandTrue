@@ -20,6 +20,20 @@ All notable changes to Velra are documented here. The format follows
   recorded as the user's own words. (D152)
 - A hook that reaches its deadline while the workspace is being resolved, or
   while it reads files, still records the tool call, prompt or turn end. (D153)
+- A line that fails before its tests start is no longer recorded as a failing
+  test: a lint error in `npm run lint && npm test`, a directory that does not
+  exist, a runner that is not installed, a filter that matches nothing. (D154)
+- Text inside a here-document is no longer read as commands, so writing a
+  script that contains `pytest` or `git reset --hard` is neither a test run nor
+  a restore. An apostrophe in a shell comment no longer hides what follows.
+  (D155)
+- `python3.12 -m pytest`, `cargo +nightly test`, `npm run test:unit`,
+  `manage.py test`, `xvfb-run` and `just test` are recognised as test runs.
+- `install.sh` falls back to `.bash_profile` when there is no `.bashrc`, and
+  says so when it could not add Velra to `PATH`. It used to say nothing.
+- The npm launcher refuses a download redirected from https to http.
+- `velra doctor` no longer warns about a network filesystem because the path
+  merely begins like a network mount (`/mnt/nfs2` beside `/mnt/nfs`).
 
 Results recorded before this change are not re-read.
 

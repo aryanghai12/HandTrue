@@ -22,7 +22,7 @@
 
 use crate::commands::classify;
 use crate::model::CommandKind;
-use crate::shell::{command_words, exe_basename, subcommand_ranges};
+use crate::shell::{command_words, exe_basename, is_setup_only, subcommand_ranges};
 
 /// What a runner's own summary says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,8 +53,12 @@ enum Filter {
 pub struct Line {
     /// The whole line succeeding means the runner succeeded.
     pub ok_proves: bool,
-    /// The whole line failing means the runner failed (or never started).
+    /// The whole line failing means the runner failed, or never started
+    /// ([`never_started`]).
     pub fail_proves: bool,
+    /// Another command that does work of its own (`npm run lint && npm test`)
+    /// must succeed before the runner starts: the line may have failed there.
+    pub gated: bool,
     /// The runner was only asked to list, build or describe itself.
     pub no_run: bool,
     /// Its output goes to a file or is discarded.
@@ -143,6 +147,12 @@ pub fn line(command: &str, kind: CommandKind) -> Line {
         }
     }
 
+    // Before the runner, `a && b` never starts `b` when `a` fails.
+    let gated = (1..=at)
+        .rev()
+        .take_while(|&i| matches!(separator(i), "&&" | "|"))
+        .any(|i| separator(i) == "&&" && !is_preparation(subs[i - 1]));
+
     let mut filters = Vec::new();
     let mut i = at + 1;
     while i < subs.len() && separator(i) == "|" {
@@ -169,7 +179,8 @@ pub fn line(command: &str, kind: CommandKind) -> Line {
     }
     Line {
         ok_proves,
-        fail_proves,
+        fail_proves: fail_proves && !gated,
+        gated,
         no_run: words
             .iter()
             .skip(1)
@@ -183,6 +194,78 @@ pub fn line(command: &str, kind: CommandKind) -> Line {
         foreign_log,
         runs_past_failure: words.iter().any(|w| w == "--no-fail-fast"),
     }
+}
+
+/// A command that only gets ready for the runner and names itself, or its
+/// shell, when it fails: see [`never_started`].
+fn is_preparation(sub: &str) -> bool {
+    is_setup_only(sub)
+        || command_words(sub).first().is_some_and(|w| {
+            matches!(
+                exe_basename(w).as_str(),
+                "echo"
+                    | "printf"
+                    | "sleep"
+                    | "true"
+                    | "mkdir"
+                    | "touch"
+                    | "rm"
+                    | "cp"
+                    | "mv"
+                    | "ls"
+                    | "pwd"
+                    | "which"
+                    | "chmod"
+                    | "ln"
+            )
+        })
+}
+
+/// Whether a failed line's output says the runner never ran: the shell could
+/// not find it or the directory, or the tool has no tests to start. Nothing
+/// was checked then, which is not a failing test (D154).
+pub fn never_started(output: &str, exit_code: Option<i64>) -> bool {
+    // The shell's own codes: found but not executable, and not found.
+    if matches!(exit_code, Some(126 | 127)) {
+        return true;
+    }
+    output.lines().any(|raw| {
+        let l = raw.trim();
+        let shell = [
+            "bash: ",
+            "/bin/bash: ",
+            "/usr/bin/bash: ",
+            "sh: ",
+            "/bin/sh: ",
+            "zsh:",
+            "(eval):",
+            "cd:",
+        ]
+        .iter()
+        .any(|p| l.starts_with(p));
+        let tool = [
+            "mkdir: ", "touch: ", "rm: ", "cp: ", "mv: ", "ls: ", "chmod: ", "ln: ",
+        ]
+        .iter()
+        .any(|p| l.starts_with(p));
+        let lower = l.to_ascii_lowercase();
+        ((shell || tool)
+            && [
+                "not found",
+                "no such file",
+                "not a directory",
+                "permission denied",
+                "cannot ",
+            ]
+            .iter()
+            .any(|m| lower.contains(m)))
+            || lower.contains("missing script: ")
+            || lower.starts_with("no tests found")
+            || lower.starts_with("error: could not find `cargo.toml`")
+            || lower.ends_with(": no module named pytest")
+            || (lower.contains("is not recognized as ") && lower.contains("command"))
+            || lower.starts_with("set-location")
+    })
 }
 
 fn is_log(arg: &str) -> bool {
