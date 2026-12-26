@@ -55,6 +55,8 @@ Run `velra enable` once after upgrading. Until then the parts below stay off.
 - A line that fails before its tests start is no longer recorded as a failing
   test: a lint error in `npm run lint && npm test`, a directory that does not
   exist, a runner that is not installed, a filter that matches nothing. (D154)
+- `passed 722, failed 0` in the output of a build or lint run is no longer read
+  as a failure. (D164)
 - Text inside a here-document is no longer read as commands, so writing a
   script that contains `pytest` or `git reset --hard` is neither a test run nor
   a restore. An apostrophe in a shell comment no longer hides what follows.

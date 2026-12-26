@@ -184,7 +184,7 @@ $ velra enable
   … what else was set up, on the first run …
 
 Nothing else required. Keep coding normally.
-Tip: type /pickup in a new session to continue earlier work.
+Tip: to continue earlier work, start a new Claude Code session and type /pickup in its message box.
 ```
 
 | Situation | Output | Exit |

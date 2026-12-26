@@ -220,6 +220,25 @@ fn without_zero_counts(output: &str) -> String {
     if s.starts_with("0 failed") {
         s.replace_range(..8, "");
     }
+    // `failed 0`, `failed: 0`.
+    if s.contains("failed") {
+        let lines: Vec<String> = s
+            .lines()
+            .map(|l| {
+                let words: Vec<&str> = l.split_whitespace().collect();
+                let zero = |i: usize| bare(words[i]) == "failed" && own_count(&words, i) == Some(0);
+                if !(0..words.len()).any(zero) {
+                    return l.to_string();
+                }
+                let kept: Vec<&str> = (0..words.len())
+                    .filter(|i| !zero(*i))
+                    .map(|i| words[i])
+                    .collect();
+                kept.join(" ")
+            })
+            .collect();
+        s = lines.join("\n");
+    }
     s
 }
 
@@ -268,6 +287,41 @@ pub struct OutcomeInput<'a> {
 /// was seen: from the runner's own exit status or its own summary
 /// (`crate::runner`, DECISIONS D151). A run whose result cannot be read is
 /// `Unknown`.
+/// The count a summary gives the word at `i`, "failed": the number after it
+/// where the line puts labels first (`passed 7, failed 0`), else the nearest
+/// one before it in its clause (`3 of 10 checks failed`).
+fn own_count(words: &[&str], i: usize) -> Option<u64> {
+    let number = |w: &str| bare(w).parse::<u64>().ok();
+    let ends = |w: &str| w.ends_with([',', ';', '.', ')', '|']);
+    let label = words
+        .iter()
+        .position(|w| matches!(bare(w), "passed" | "failed"))?;
+    let labels_first = label == 0 || ends(words[label - 1]) || number(words[label - 1]).is_none();
+    if labels_first && !ends(words[i]) {
+        if let Some(n) = words.get(i + 1).and_then(|w| number(w)) {
+            return Some(n);
+        }
+    }
+    words[..i]
+        .iter()
+        .rev()
+        .take(4)
+        .take_while(|w| !ends(w))
+        .find_map(|w| number(w))
+}
+
+fn bare(word: &str) -> &str {
+    word.trim_matches(|c: char| c.is_ascii_punctuation())
+}
+
+/// Whether a line reports failures by number. The number has to be the
+/// failures' own: `passed 722, failed 0` reports none (DECISIONS D164).
+fn counts_failures(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    (0..words.len())
+        .any(|i| bare(words[i]) == "failed" && own_count(&words, i).is_some_and(|n| n > 0))
+}
+
 pub fn outcome(i: OutcomeInput<'_>) -> Outcome {
     if i.interrupted {
         return Outcome::Interrupted;
@@ -311,12 +365,8 @@ pub fn outcome(i: OutcomeInput<'_>) -> Outcome {
         None => {}
     }
     let text = without_zero_counts(i.output);
-    let strong_fail = STRONG_FAIL.iter().any(|m| text.contains(m))
-        || text.lines().any(|l| {
-            l.contains(" failed")
-                && l.split_whitespace()
-                    .any(|w| w.parse::<u64>().is_ok_and(|n| n > 0))
-        });
+    let strong_fail =
+        STRONG_FAIL.iter().any(|m| text.contains(m)) || text.lines().any(counts_failures);
     let weak_fail = WEAK_FAIL.iter().any(|m| text.contains(m));
     let exit_ok = !failed && line.ok_proves && (i.exit_code == Some(0) || i.success_event);
     if strong_fail {
@@ -588,6 +638,41 @@ mod tests {
             background: false,
             output,
         })
+    }
+
+    #[test]
+    fn a_number_counts_only_when_it_is_the_failures_own() {
+        for l in [
+            "2 failed, 3 passed",
+            "3 of 10 checks failed",
+            "Tasks: 4 passed, 1 failed",
+            "passed 7, failed: 2",
+            "1 test file failed",
+            "2 failed 0 skipped",
+        ] {
+            assert!(counts_failures(l), "{l}");
+        }
+        for l in [
+            "32 binaries, passed 722, failed 0, ignored 8",
+            "passed: 12 failed: 0",
+            "passed 7 failed 0 ignored 8",
+            "12 passed, none failed",
+            "retry 3, then it failed",
+        ] {
+            assert!(!counts_failures(l), "{l}");
+        }
+        let input = |output| OutcomeInput {
+            kind: CommandKind::Build,
+            command: "cargo build --release",
+            exit_code: None,
+            success_event: true,
+            failure_event: false,
+            interrupted: false,
+            background: false,
+            output,
+        };
+        assert_eq!(outcome(input("built; passed 722, failed 0")), Outcome::Pass);
+        assert_eq!(outcome(input("built; 2 failed")), Outcome::Fail);
     }
 
     #[test]

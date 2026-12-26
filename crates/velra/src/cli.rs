@@ -807,7 +807,7 @@ fn cmd_enable(dry_run: bool) -> i32 {
                 println!("{}\n", setup::others(&home, &settings_path));
             }
             println!("Nothing else required. Keep coding normally.");
-            println!("Tip: type /pickup in a new session to continue earlier work.");
+            println!("Tip: to continue earlier work, start a new Claude Code session and type /pickup in its message box.");
             0
         }
         Err(e) => {

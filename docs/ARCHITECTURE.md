@@ -335,7 +335,7 @@ detector list and the residual risks are in [SECURITY.md](../SECURITY.md).
 | event order and replay | `crates/velra-core/src/order.rs`, `reducer.rs` |
 | workspace identity | `crates/velra-core/src/workspace.rs` |
 | `--trace` | `crates/velra-core/src/provenance.rs` |
-| every design decision | [DECISIONS.md](../DECISIONS.md) (D1–D163) |
+| every design decision | [DECISIONS.md](../DECISIONS.md) (D1–D164) |
 
 ---
 

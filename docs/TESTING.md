@@ -41,7 +41,7 @@ so read the `test result:` lines or the exit code, not `... FAILED` lines.
 
 ## Rust suites
 
-Unit tests live beside the code (238 in `velra-core`, 34 in the `velra`
+Unit tests live beside the code (239 in `velra-core`, 34 in the `velra`
 binary). Integration tests in `crates/velra/tests/` drive the real binary
 through `crates/velra/tests/common/`.
 
@@ -117,7 +117,7 @@ Results for this release tree:
 
 | Platform | How | Result |
 |---|---|---|
-| Linux x64, kernel 7.0 (local) | both cargo suites, clippy, fmt, the Python suites, selftests, preflight and smoke, on this tree | all features 738 passed, 0 failed, 8 ignored; default 722 passed, 0 failed, 8 ignored; pytest 288 passed, 7 skipped; the rest passed |
+| Linux x64, kernel 7.0 (local) | both cargo suites, clippy, fmt, the Python suites, selftests, preflight and smoke, on this tree | all features 739 passed, 0 failed, 8 ignored; default 723 passed, 0 failed, 8 ignored; pytest 288 passed, 7 skipped; the rest passed |
 | Windows 11 x64, `x86_64-pc-windows-gnu` | not run on this tree | **unverified**. The 0.1.2 tree passed the full matrix |
 | macOS | not run on this tree | **unverified**. The last CI run on macOS (`108c70d`, run 36422183210) failed; the Phase 12 fix (D146) has not run on macOS |
 | Windows MSVC, Linux glibc (CI) | not run on this tree | last CI run (`108c70d`): passed. Historical for this tree |
