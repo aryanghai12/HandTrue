@@ -339,6 +339,8 @@ pub struct ShellResponse {
         deserialize_with = "lenient_i64"
     )]
     pub exit_code: Option<i64>,
+    #[serde(rename = "backgroundTaskId", deserialize_with = "lenient_string")]
+    pub background_task_id: Option<String>,
 }
 
 impl ShellResponse {

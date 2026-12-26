@@ -12,6 +12,9 @@
 //!   hook delivers it glued to the front of what the user typed;
 //! * finished background tasks arrive as a prompt consisting of nothing but a
 //!   `<task-notification>` block;
+//! * a subagent's report arrives the same way, as `<agent-message from="…">`
+//!   (six of 288 prompts on one machine, one of them quoted in a capsule as
+//!   the user's latest message);
 //! * slash-command bookkeeping arrives as `<command-name>`, `<command-args>`,
 //!   `<local-command-stdout>` and friends.
 //!
@@ -79,6 +82,13 @@ const HARNESS_TAGS: &[&str] = &[
     "system-reminder",
     "task-notification",
     "user-prompt-submit-hook",
+    // Another agent's words, delivered as a prompt: a subagent's report, a
+    // teammate's or another session's message, the desktop app's events.
+    "agent-message",
+    "teammate-message",
+    "cross-session-message",
+    "side-sessions-event",
+    "ci-monitor-event",
 ];
 
 /// Harness tag families, matched by prefix: `command-name` / `command-message`

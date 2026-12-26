@@ -331,6 +331,18 @@ fn dispatch(sub: &str, ts_ms: i64, home: Option<&Path>, started: &Instant) -> Re
     if home::ensure_home(home).is_err() {
         return Ok(()); // read-only home: fail open
     }
+    // From here on a deadline keeps at least a record of what happened: the
+    // disk may be slow from the next line on (D153).
+    if let Some(ev) = early_event(sub, ts_ms, &input, &session_id) {
+        arm_pending(home::spool_dir(home), &ev);
+    }
+    #[cfg(feature = "fault-injection")]
+    if let Some(ms) = std::env::var("VELRA_TEST_STALL_CONTEXT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     let ctx = Ctx::new(home, sub, ts_ms, input, session_id, malformed);
     stage(STAGE_CONTEXT);
     mark("context", started);
@@ -359,6 +371,77 @@ fn dispatch(sub: &str, ts_ms: i64, home: Option<&Path>, started: &Instant) -> Re
     };
     mark("handler", started);
     result
+}
+
+/// What can be recorded of a tool call, a prompt or a turn's end from its
+/// input alone, before the workspace is resolved and any file is read: the
+/// event as it will be stored, without its hashes, output or project row.
+///
+/// `None` when the handler may store nothing, or when losing the event is the
+/// smaller harm. A `SessionStart` files its session under a workspace, and the
+/// workspace here is as spelled, not as resolved; the session's next event
+/// files it correctly.
+fn early_event(sub: &str, ts_ms: i64, input: &HookInput<'_>, session_id: &str) -> Option<NewEvent> {
+    let tool = input.tool_name.as_deref().unwrap_or("");
+    let root = std::env::var("CLAUDE_PROJECT_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| input.cwd.clone())?;
+    let mut payload = Payload {
+        prompt_id: input.prompt_id.clone(),
+        ..Default::default()
+    };
+    let hook_event = match sub {
+        "user-prompt-submit" => {
+            let p = input.prompt.as_deref().filter(|p| !p.is_empty())?;
+            payload.prompt_truncated = Some(true);
+            payload.prompt_facts = Some(velra_core::prompt::unprocessed_record(p.len()));
+            he::USER_PROMPT_SUBMIT
+        }
+        "post-tool-use" | "post-tool-use-failure" => {
+            let ti = ToolInput::parse(input.tool_input);
+            payload.path = ti.target_path().map(|p| {
+                let abs = match input.cwd.as_deref() {
+                    Some(cwd) if !paths::is_absolute_str(p) => Path::new(cwd).join(p),
+                    _ => PathBuf::from(p),
+                };
+                normalize::display_path(&abs.to_string_lossy(), &paths::normalize_abs(&root)).0
+            });
+            if tools::is_shell(tool) {
+                payload.command = ti
+                    .command
+                    .as_deref()
+                    .map(|c| normalize::redact_capped(c, limits::COMMAND));
+                payload.cwd = input.cwd.clone();
+            }
+            if sub == "post-tool-use" {
+                he::POST_TOOL_USE
+            } else {
+                he::POST_TOOL_USE_FAILURE
+            }
+        }
+        "stop" => he::STOP,
+        _ => return None,
+    };
+    Some(NewEvent {
+        dedupe_key: velra_core::event::dedupe_key(
+            hook_event,
+            session_id,
+            input.tool_use_id.as_deref(),
+            input.prompt_id.as_deref(),
+            ts_ms,
+            input.agent_id.as_deref(),
+        ),
+        session_id: session_id.to_string(),
+        project_id: velra_core::workspace::id(&paths::normalize_abs(&root)),
+        agent_id: input.agent_id.clone(),
+        hook_event: hook_event.to_string(),
+        tool_name: input.tool_name.clone(),
+        tool_use_id: input.tool_use_id.clone(),
+        ts_ms,
+        payload: payload.to_json(),
+        project: None,
+    })
 }
 
 struct Ctx<'a> {
@@ -1144,6 +1227,7 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
             let sr = ShellResponse::parse(response);
             payload.exit_code = sr.exit_code;
             payload.interrupted = sr.interrupted;
+            payload.background = sr.background_task_id.map(|_| true);
             payload.stdout_tail = sr
                 .stdout
                 .as_deref()

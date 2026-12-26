@@ -23,6 +23,7 @@ pub mod reducer;
 pub mod render;
 pub mod restore;
 pub mod revert;
+pub mod runner;
 pub mod shell;
 pub mod snapshot;
 pub mod spool;
