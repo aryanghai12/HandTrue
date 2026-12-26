@@ -175,10 +175,8 @@ step: [docs/RESTORE.md](docs/RESTORE.md).
 
 ## Installation
 
-> **Release status (2026-09-30):** this repository is **0.1.2**. The latest
-> *published* release on GitHub Releases, npm and crates.io is **0.1.1**,
-> which predates `velra restore`. Until 0.1.2 is published,
-> [build from source](docs/INSTALL.md#build-from-source).
+> **Release status:** the latest published release on GitHub Releases, npm and
+> crates.io is **0.1.2** (2026-10-07).
 
 From source (Rust 1.98+ and a C compiler for the bundled SQLite):
 
@@ -346,7 +344,7 @@ The full matrix: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 ## Status
 
-Version **0.1.2**, unreleased. Changes and known limitations:
+Version **0.1.2**, published 2026-10-07. Changes and known limitations:
 [CHANGELOG.md](CHANGELOG.md). Release process: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Historical evidence

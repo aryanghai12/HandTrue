@@ -4,10 +4,26 @@ All notable changes to Velra are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Velra adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.2] — Unreleased
+## [Unreleased]
 
-Not yet published: the latest release on GitHub Releases, npm and
-crates.io is 0.1.1. See [docs/RELEASING.md](docs/RELEASING.md).
+### Fixed
+
+- **A test run is recorded as passed only when that was seen.** `pytest |
+  tail`, `cargo test; echo done` and the like report the last command's
+  status, and Velra stored such runs as passes, some of them real failures. A
+  pass now needs the runner's own exit status or its own summary; a run whose
+  result cannot be read is `UNKNOWN`. Runs moved to the background,
+  `--version`, `--collect-only`, and filters that matched no test are no longer
+  passes either. (D151)
+- `(cd web && npm test)` and `timeout 60 pytest` are recognised as test runs.
+- Reports from subagents and messages from other sessions are no longer
+  recorded as the user's own words. (D152)
+- A hook that reaches its deadline while the workspace is being resolved, or
+  while it reads files, still records the tool call, prompt or turn end. (D153)
+
+Results recorded before this change are not re-read.
+
+## [0.1.2] — 2026-10-07
 
 ### Release notes
 

@@ -1174,6 +1174,8 @@ fn apply_shell(ctx: &Ctx<'_>, failure: bool) -> Result<()> {
     let interrupted = p.interrupted == Some(true) || p.is_interrupt == Some(true);
     let outcome = commands::outcome(OutcomeInput {
         kind: classified.kind,
+        command,
+        background: p.background == Some(true),
         failure_event: failure,
         success_event: !failure,
         exit_code,

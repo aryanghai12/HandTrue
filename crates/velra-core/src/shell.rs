@@ -212,6 +212,25 @@ fn strip_wrappers(mut words: Vec<String>) -> Vec<String> {
             }
             continue;
         }
+        // `timeout [-k 5] [-s KILL] 60 cargo test`: the status is the command's.
+        if first == "timeout" {
+            let mut n = 1;
+            while let Some(w) = words.get(n).filter(|w| w.starts_with('-')) {
+                n += if matches!(w.as_str(), "-k" | "-s") {
+                    2
+                } else {
+                    1
+                };
+            }
+            let duration = |w: &String| {
+                let digits = w.trim_end_matches(['s', 'm', 'h', 'd']);
+                !digits.is_empty() && digits.parse::<f64>().is_ok()
+            };
+            if words.get(n).is_some_and(duration) && words.len() > n + 1 {
+                words.drain(0..=n);
+                continue;
+            }
+        }
         let two_word_wrapper = matches!(
             (first, second),
             ("pnpm", "exec" | "dlx")

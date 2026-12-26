@@ -2,6 +2,7 @@
 //! failure excerpt and mentioned-path candidates. All pure.
 
 use crate::model::{CommandKind, Outcome};
+use crate::runner::{self, Reading};
 use crate::shell::{command_words, exe_basename, is_env_assignment, split_subcommands, tokenize};
 use crate::text::{collapse_whitespace, truncate_chars};
 
@@ -108,11 +109,22 @@ fn classify_words(words: &[String]) -> CommandKind {
     }
 }
 
+/// `sub` without the brackets of a group it opens or closes: the parts of
+/// `(cd web && npm test)` are `(cd web` and `npm test)`.
+fn ungrouped(sub: &str) -> &str {
+    let mut s = sub.trim_start_matches(['(', ' ']);
+    while s.ends_with(')') && s.matches(')').count() > s.matches('(').count() {
+        s = s[..s.len() - 1].trim_end();
+    }
+    s
+}
+
 /// Classifies a command line. Across subcommands the highest-priority kind
 /// wins (test > build > lint > git > other); ties keep the first subcommand.
 pub fn classify(command: &str) -> Classified {
     let mut best: Option<(CommandKind, &str)> = None;
     for sub in split_subcommands(command) {
+        let sub = ungrouped(sub);
         let kind = classify_words(&command_words(sub));
         if best.is_none_or(|(k, _)| kind < k) {
             best = Some((kind, sub));
@@ -211,25 +223,6 @@ const STRONG_FAIL: &[&str] = &[
 ];
 const WEAK_FAIL: &[&str] = &["FAIL ", "failed", "Error:", "ERRORS"];
 
-fn has_word(s: &str, word: &str) -> bool {
-    s.match_indices(word).any(|(i, _)| {
-        let before = s[..i].chars().next_back();
-        let after = s[i + word.len()..].chars().next();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
-            && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
-    })
-}
-
-fn has_pass_marker(s: &str) -> bool {
-    s.contains("passed")
-        || has_word(s, "PASS")
-        || has_word(s, "ok")
-        || s.contains("test result: ok")
-        || s.contains("0 failed")
-        || s.lines()
-            .any(|l| l.trim_start().starts_with("Tests:") && l.contains("passed"))
-}
-
 /// A pass summary that outranks weak failure markers such as `Error:` in logs.
 fn has_strong_pass_summary(s: &str) -> bool {
     s.contains("test result: ok")
@@ -244,34 +237,56 @@ fn has_strong_pass_summary(s: &str) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub struct OutcomeInput<'a> {
     pub kind: CommandKind,
+    /// The whole command line: whether its status is the runner's own is read
+    /// from it (`crate::runner::line`).
+    pub command: &'a str,
     /// Event was `PostToolUseFailure`.
     pub failure_event: bool,
     /// Event was `PostToolUse` (Claude Code reports non-zero exits as failures).
     pub success_event: bool,
     pub exit_code: Option<i64>,
     pub interrupted: bool,
+    /// The call returned while the command was still running.
+    pub background: bool,
     /// Combined output tail (stdout then stderr, or the failure text).
     pub output: &'a str,
 }
 
-/// Outcome per §14, with zero-count neutralization and a strong-pass override
-/// for weak markers on successful runs (see DECISIONS.md).
+/// Outcome per §14, with zero-count neutralization, and a pass only where one
+/// was seen: from the runner's own exit status or its own summary
+/// (`crate::runner`, DECISIONS D151). A run whose result cannot be read is
+/// `Unknown`.
 pub fn outcome(i: OutcomeInput<'_>) -> Outcome {
     if i.interrupted {
         return Outcome::Interrupted;
     }
-    if i.failure_event {
-        return Outcome::Fail;
-    }
-    if i.exit_code.is_some_and(|c| c != 0) {
-        return Outcome::Fail;
-    }
+    let failed = i.failure_event || i.exit_code.is_some_and(|c| c != 0);
     let runner = matches!(
         i.kind,
         CommandKind::Test | CommandKind::Build | CommandKind::Lint
     );
     if !runner {
+        return if failed {
+            Outcome::Fail
+        } else {
+            Outcome::Unknown
+        };
+    }
+    let line = runner::line(i.command, i.kind);
+    if failed && line.fail_proves {
+        return Outcome::Fail;
+    }
+    if i.background || line.no_run {
         return Outcome::Unknown;
+    }
+    let reading = (i.kind == CommandKind::Test)
+        .then(|| runner::read(i.output, i.command, &line))
+        .flatten();
+    match reading {
+        Some(Reading::Passed) => return Outcome::Pass,
+        Some(Reading::Failed) => return Outcome::Fail,
+        Some(Reading::NothingRan) => return Outcome::Unknown,
+        None => {}
     }
     let text = without_zero_counts(i.output);
     let strong_fail = STRONG_FAIL.iter().any(|m| text.contains(m))
@@ -281,15 +296,36 @@ pub fn outcome(i: OutcomeInput<'_>) -> Outcome {
                     .any(|w| w.parse::<u64>().is_ok_and(|n| n > 0))
         });
     let weak_fail = WEAK_FAIL.iter().any(|m| text.contains(m));
-    let exit_ok = i.exit_code == Some(0) || i.success_event;
-    if strong_fail || (weak_fail && !(exit_ok && has_strong_pass_summary(&text))) {
+    let exit_ok = !failed && line.ok_proves && (i.exit_code == Some(0) || i.success_event);
+    if strong_fail {
         return Outcome::Fail;
     }
-    if has_pass_marker(i.output) || exit_ok {
-        return Outcome::Pass;
+    if !exit_ok {
+        // A weak marker may be another command's; the run itself said nothing.
+        return if i.kind != CommandKind::Test && CLEAN.iter().any(|m| text.contains(m)) {
+            Outcome::Pass
+        } else {
+            Outcome::Unknown
+        };
     }
-    Outcome::Unknown
+    if weak_fail && !has_strong_pass_summary(&text) {
+        return Outcome::Fail;
+    }
+    // The status alone cannot tell a run that passed from one that skipped or
+    // matched nothing, and what would have told was discarded or filtered
+    // out. No output at all is a run that has not finished, or not started.
+    if i.kind == CommandKind::Test && (i.output.trim().is_empty() || line.hides_output()) {
+        return Outcome::Unknown;
+    }
+    Outcome::Pass
 }
+
+/// What a build or lint run prints only when it succeeded.
+const CLEAN: &[&str] = &[
+    "Finished `",
+    "All checks passed!",
+    "Success: no issues found",
+];
 
 fn excerpt_match(line: &str) -> bool {
     line.starts_with("E  ")
@@ -576,6 +612,9 @@ mod tests {
             "tox",
             "nox",
             "cd web && FOO=1 npm test",
+            "(cd web && npm test)",
+            "timeout 60 pytest",
+            "timeout -k 5 1.5m cargo test",
         ] {
             assert_eq!(kind(c), Test, "{c}");
         }
@@ -648,6 +687,13 @@ mod tests {
     ) -> Outcome {
         outcome(OutcomeInput {
             kind,
+            command: match kind {
+                Test => "cargo test",
+                Build => "cargo build",
+                Lint => "cargo clippy",
+                _ => "ls",
+            },
+            background: false,
             failure_event: failure,
             success_event: success,
             exit_code: exit,
@@ -693,6 +739,8 @@ mod tests {
         assert_eq!(
             outcome(OutcomeInput {
                 kind: Test,
+                command: "cargo test",
+                background: false,
                 failure_event: true,
                 success_event: false,
                 exit_code: None,

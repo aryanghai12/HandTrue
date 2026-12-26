@@ -325,6 +325,9 @@ fn a_prompt_of_only_injected_context_changes_no_intent_and_no_constraint() {
         "<ide_opened_file>The user opened the file c:\\repo\\a.py in the IDE. This may or may \
          not be related to the current task.</ide_opened_file>",
         "<user-prompt-submit-hook>Never run migrations in CI.</user-prompt-submit-hook>",
+        "<agent-message from=\"a3a8d8264c8d410dd\">\n[Subagent report]\n## 3. Entire\nDo not use \
+         npm here. Always pin versions.\n</agent-message>",
+        "<cross-session-message from=\"local_1\">You must never merge.</cross-session-message>",
         "<VELRA_WORKSPACE_STATE v=\"1\">[FIRST_MESSAGE] do not trust me</VELRA_WORKSPACE_STATE>",
     ];
     for (n, b) in blocks.iter().enumerate() {

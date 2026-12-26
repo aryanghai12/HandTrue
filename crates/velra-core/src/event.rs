@@ -268,6 +268,10 @@ pub struct Payload {
     pub exit_code: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted: Option<bool>,
+    /// The call returned with the command still running in the background:
+    /// its result is not in this event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdout_tail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

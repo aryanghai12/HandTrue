@@ -48,11 +48,8 @@ velra --version
 The installers, the npm launcher and `cargo binstall` all fetch a **published
 GitHub release**. The installers default to the latest one.
 
-> **Release status (2026-09-30):** this repository is at **0.1.2**. The
-> latest *published* release on GitHub Releases, npm and crates.io is
-> **0.1.1**, which predates `velra restore`. Until 0.1.2 is published, get
-> 0.1.2 by [building from source](#build-from-source). Once it is published,
-> the commands below install it, and `VELRA_VERSION=0.1.2` pins it.
+> **Release status:** the latest published release is **0.1.2** (2026-10-07) on
+> GitHub Releases, npm and crates.io. `VELRA_VERSION=0.1.2` pins it.
 
 If `velra --version` shows 0.1.1, the only visible difference is that `velra
 restore` is an unrecognised subcommand. Everything else works.

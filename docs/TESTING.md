@@ -78,6 +78,7 @@ through `crates/velra/tests/common/`.
 | Command | Checks |
 |---|---|
 | `python -m pytest bench/tests -q` | the benchmark harness, isolation, safety rules (standard library only), result-root protection, and a re-score of the frozen v0.1.2 evidence that fails if any verdict would change |
+| `python scripts/outcome_corpus.py --vitest <dir> --mocha <dir>` | re-records the runner output that `crates/velra-core/tests/outcome_corpus.rs` checks results against; needs Python, Node, Cargo, Go and bash. Not part of the suite |
 | `python bench/harness/selftest.py` | the archived harness's pipeline on scripted outcomes |
 | `python bench/tokenburn/run.py --selftest` | the Token-Burn scoring pipeline on 23 scripted cases |
 | `python bench/tokenburn/run.py --preflight` | memory-isolation and source-handoff validation, without a Claude process |

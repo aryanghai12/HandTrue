@@ -2272,3 +2272,54 @@ fn a_deadline_before_any_event_is_armed_is_logged() {
         "{errors}"
     );
 }
+
+/// A disk that is slow while the workspace is resolved, or while the handler
+/// reads files, used to cost the whole event: nothing was armed until both
+/// were done. Three such losses were logged on one machine in two months.
+#[cfg(feature = "fault-injection")]
+#[test]
+fn a_deadline_while_the_workspace_resolves_still_records_the_call() {
+    let env = common::Env::new();
+    env.write_file("src/a.rs", "v0\n");
+    drop(env.open_db());
+    let stall = [
+        ("VELRA_TEST_WATCHDOG_MS", "300"),
+        ("VELRA_TEST_STALL_CONTEXT_MS", "3000"),
+    ];
+    let mut test = env.base_payload("PostToolUse");
+    test["tool_name"] = serde_json::json!("Bash");
+    test["tool_use_id"] = serde_json::json!("toolu_early_1");
+    test["tool_input"] =
+        serde_json::json!({"command": "TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789 pytest -q"});
+    test["tool_response"] = serde_json::json!({"stdout": "3 passed in 0.1s", "stderr": ""});
+    env.hook_with_env("post-tool-use", &test, &stall)
+        .assert_contract();
+    let mut prompt = env.base_payload("UserPromptSubmit");
+    prompt["prompt"] = serde_json::json!("fix the retry test");
+    env.hook_with_env("user-prompt-submit", &prompt, &stall)
+        .assert_contract();
+
+    let rows = env.drain_and_load_events(2);
+    let shell = rows
+        .iter()
+        .find(|r| r.hook_event == "PostToolUse")
+        .expect("the call was recorded");
+    let payload = format!("{:?}", shell.payload);
+    assert!(payload.contains("pytest -q"), "{payload}");
+    assert!(!payload.contains("ghp_abcdef"), "redacted: {payload}");
+    assert!(rows.iter().any(|r| r.hook_event == "UserPromptSubmit"));
+
+    // A run whose output was not captured is never a pass.
+    let db = env.open_db();
+    let outcome: String = db
+        .conn
+        .query_row(
+            "SELECT outcome FROM commands WHERE kind = 'test'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(outcome, "UNKNOWN");
+    let errors = std::fs::read_to_string(env.home.join("logs/errors.log")).unwrap_or_default();
+    assert!(!errors.contains("with no event armed"), "{errors}");
+}
