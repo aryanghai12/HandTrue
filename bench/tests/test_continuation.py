@@ -12,7 +12,7 @@ import pytest
 BENCH = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BENCH))
 
-from tokenburn import safety, scenarios  # noqa: E402
+from tokenburn import live_trial, safety, scenarios  # noqa: E402
 
 # By path: `tokenburn/run.py` is a `run` too.
 _spec = importlib.util.spec_from_file_location(
@@ -23,17 +23,33 @@ _spec.loader.exec_module(bench)
 A = "A_cold_continuation"
 
 FAKE_CLAUDE = '''#!{python}
-import json, os, pathlib, sys
+import json, os, pathlib, subprocess, sys, time
 if "--version" in sys.argv:
     print("0.0.0 (fake)"); sys.exit()
 resumed = "--resume" in sys.argv
 mode = os.environ.get("FAKE_MODE", "")
 total = float(os.environ.get("FAKE_START", "0")) if resumed else 0.0
-say = lambda **e: print(json.dumps(dict(e, session_id="s1")), flush=True)
+sid = "s1" if resumed or mode != "hooks" else os.urandom(8).hex()
+say = lambda **e: print(json.dumps(dict(e, session_id=sid)), flush=True)
+def hooks(event, **payload):
+    """What Claude Code does with the hooks in its settings."""
+    settings = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"], "settings.json")
+    for group in json.loads(settings.read_text()).get("hooks", {{}}).get(event, []):
+        for h in group["hooks"]:
+            done = subprocess.run([h["command"], *h["args"]], text=True, capture_output=True,
+                input=json.dumps(dict(payload, hook_event_name=event, session_id=sid,
+                    transcript_path=os.path.join(os.getcwd(), "none.jsonl"), cwd=os.getcwd())))
+            say(type="system", subtype="hook_response", output=done.stdout, exit_code=done.returncode)
+if mode == "hooks":
+    hooks("SessionStart", source="resume" if resumed else "startup")
 for n, line in enumerate(sys.stdin):
     text = json.loads(line)["message"]["content"][0]["text"]
+    if mode == "hang" and "not finished" in text:
+        time.sleep(60)
+    if mode == "hooks":
+        hooks("UserPromptSubmit", prompt=text)
     work = resumed or text.startswith("/pickup") or "not finished" in text
-    if text.startswith("/pickup") and mode != "no-handoff":
+    if text.startswith("/pickup") and mode not in ("no-handoff", "hooks"):
         say(type="system", subtype="hook_response", output="<VELRA_PICKUP v=1>")
     first = {{"input_tokens": 10, "cache_read_input_tokens": 200000 if resumed else 10000,
              "cache_creation_input_tokens": 1000, "output_tokens": 1}}
@@ -42,11 +58,13 @@ for n, line in enumerate(sys.stdin):
     for block in ({{"type": "text", "text": "hm"}},
                   {{"type": "tool_use", "name": "Read", "input": {{"file_path": "a"}}}}):
         say(type="assistant", message={{"id": f"m{{n}}a", "model": "claude-sonnet-5-6", "usage": first, "content": [block]}})
-    edits = work and text != "/compact" and not (mode == "slow" and "not finished" not in text)
+    edits = work and text != "/compact" and not (mode in ("slow", "hang") and "not finished" not in text)
     if edits:
         pathlib.Path("src/payments/retry.py").write_text({fixed!r})
         say(type="assistant", message={{"id": f"m{{n}}b", "model": "claude-sonnet-5-6", "usage": then, "content": [
             {{"type": "tool_use", "name": "Edit", "input": {{"file_path": "src/payments/retry.py"}}}}]}})
+    if mode == "hooks":
+        hooks("Stop", stop_hook_active=False)
     total += 1.0 if resumed else 0.25
     say(type="result", subtype="success", is_error=False, total_cost_usd=total,
         usage=dict(first, output_tokens=500))
@@ -67,12 +85,12 @@ def go(tmp_path, monkeypatch):
         python=sys.executable, fixed=scenarios.RETRY_FIXED))
     velra = script(tmp_path / "velra", "#!/bin/sh\nexit 0\n")
 
-    def run(name="r", **env):
+    def run(name="r", velra=velra, timeout_s=60, **env):
         for k, v in env.items():
             monkeypatch.setenv(k, v)
         return bench.replicate(tmp_path / name, A, claude=claude, velra=velra,
                                model="m", context=2_000, budget=1.0,
-                               timeout_s=60, seed=0)
+                               timeout_s=timeout_s, seed=0)
     return run
 
 
@@ -107,6 +125,28 @@ def test_an_unfinished_arm_goes_on_and_pays_for_it(go):
     assert arms["pickup"]["usd"] == 0.5
 
 
+def test_an_arm_cut_off_in_a_turn_is_not_compared(go):
+    # Its last known cost leaves out the turn it was stopped in.
+    r = go(FAKE_MODE="hang", timeout_s=5)
+    assert r["arms"]["pickup"]["usd"] == 0.25
+    assert "cut off" in bench.problem(r)
+
+
+def test_the_real_binary_hands_over_and_stays_out_of_the_other_arms(go, tmp_path):
+    velra = live_trial.velra_binary(None)
+    if not velra.is_file():
+        pytest.skip("cargo build --release")
+    r = go(velra=velra, FAKE_MODE="hooks")
+    assert bench.problem(r) is None, r
+    said = {arm: [e["output"] for e in map(json.loads, (tmp_path / "r" / f"{arm}.jsonl")
+                                         .read_text().splitlines())
+                  if e.get("subtype") == "hook_response"] for arm in bench.ARMS}
+    goal = scenarios.get(A).turns[0].strip().splitlines()[0][:40]
+    assert goal in "".join(said["pickup"]), said["pickup"]
+    for arm in ("reopen", "summary"):
+        assert said[arm] and not "".join(said[arm]).strip(), said[arm]
+
+
 def test_what_cannot_be_compared_is_left_out_and_said(go):
     r = go(FAKE_MODE="no-handoff")
     assert "no handoff" in bench.problem(r)
@@ -134,7 +174,7 @@ def test_the_cold_cost_follows_the_models_own_prices():
 def rows(pickup, reopen, *, correct=True, read=1_000):
     arm = lambda usd, ok: {"usd": usd, "cold_usd": usd, "finished": True,  # noqa: E731
                            "correct": ok, "reread_tokens": read, "requests": 1,
-                           "cost_carried_over": False, "handoff_seen": True}
+                           "cost_carried_over": False, "cut_off": False, "handoff_seen": True}
     return [{"scenario": A, "seed": i, "source_context_tokens": 1, "arms": {
         "pickup": arm(pickup, correct), "reopen": arm(reopen, True),
         "summary": arm(reopen, True)}} for i in range(3)]

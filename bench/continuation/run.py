@@ -99,7 +99,7 @@ def drive(claude, args, cwd, env, log_path, next_turn, *, model, budget,
     started = time.time()
     err_path = log_path.with_suffix(".stderr")
     marks: list[dict] = []
-    session = None
+    session, sent = None, 0
     with open(log_path, "w", encoding="utf-8", newline="") as log, \
             open(err_path, "w", encoding="utf-8") as err:
         proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, text=True,
@@ -110,6 +110,8 @@ def drive(claude, args, cwd, env, log_path, next_turn, *, model, budget,
         killer.start()
 
         def send(text: str) -> None:
+            nonlocal sent
+            sent += 1
             log.write(json.dumps({"_velra_bench": "turn_start",
                                   "turn": len(marks), "text": text}) + "\n")
             proc.stdin.write(json.dumps({"type": "user", "message": {
@@ -155,6 +157,8 @@ def drive(claude, args, cwd, env, log_path, next_turn, *, model, budget,
                 proc.wait()
             killer.cancel()
     return {"session_id": session, "marks": marks,
+            # A turn with no result was paid for, and nothing says how much.
+            "cut_off": sent > len(marks),
             "exit": proc.returncode,
             "wall_seconds": round(time.time() - started, 1)}
 
@@ -372,6 +376,8 @@ def problem(r: dict) -> str | None:
         a = r["arms"].get(arm)
         if a is None:
             return f"{arm} did not run"
+        if a["cut_off"]:
+            return f"{arm} was cut off in the middle of a turn"
         if a["usd"] is None or a["cold_usd"] is None:
             return f"{arm} reported no cost"
         if a["cost_carried_over"]:
