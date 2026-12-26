@@ -318,6 +318,16 @@ Each phase must pass its test before the next one starts.
 - No AI co-author line in 100 agent commits, and no existing repo hook affected.
 - A new user is never blocked during ordinary coding.
 
+**Results so far:**
+
+| Check | Result |
+|---|---|
+| Test handoffs | 20 of 20 carry the right goal, rules and evidence. Scripted sessions through the real hooks, not live agents |
+| Killed mid-task | 20 of 20 correct, each cut off at a different step |
+| Agent commits | 100 commits in a real Git repository: no AI line, every human co-author kept, the repository's own hooks ran each time |
+| Ordinary coding | Nothing blocked in 60 scripted turns |
+| In the terminal, VS Code and desktop app | **Not tested yet.** Needs a person at each app ([steps 22–26](E2E_CHECKLIST.md#pickup-with-evidence-after-012)) |
+
 ### Phase 2: Measure it, then launch
 - Run the full-task benchmark and publish it, then run the launch test.
 

@@ -90,6 +90,10 @@ pub struct HookInput<'a> {
     pub error_type: Option<String>,
     #[serde(default, deserialize_with = "lenient_bool")]
     pub stop_hook_active: Option<bool>,
+    #[serde(deserialize_with = "lenient_string")]
+    pub last_assistant_message: Option<String>,
+    #[serde(deserialize_with = "lenient_i64")]
+    pub duration_ms: Option<i64>,
     #[serde(default, deserialize_with = "lenient_bool")]
     pub is_interrupt: Option<bool>,
     #[serde(borrow, default)]
@@ -371,6 +375,23 @@ impl FileResponse {
 pub fn redact_capped(s: &str, max_bytes: usize) -> String {
     let redacted = redact::redact(s);
     text::prefix_bytes(&redacted, max_bytes).to_string()
+}
+
+/// The agent's message as stored: whole when short, else its beginning, where
+/// it says what it did, and its end, where it says what is left. Redacted
+/// before it is cut.
+pub fn message_ends(message: &str) -> String {
+    const HEAD: usize = 400;
+    let m = redact::redact(message);
+    if m.len() <= limits::AGENT_MESSAGE {
+        return m.into_owned();
+    }
+    let head = text::prefix_bytes(&m, HEAD);
+    let tail = text::suffix_bytes(&m, limits::AGENT_MESSAGE - HEAD - 5);
+    // Whole words at the cut.
+    let tail = tail.split_once(char::is_whitespace).map_or("", |(_, t)| t);
+    let head = head.rsplit_once(char::is_whitespace).map_or("", |(h, _)| h);
+    format!("{head} \u{2026}\n{tail}")
 }
 
 /// Output read ahead of the tail [`redact_tail`] keeps: room for the longest

@@ -167,7 +167,7 @@ impl Detection {
 /// alone left `node` running -- holding `velra`'s own stdout, which Windows
 /// hands down to every child, so whoever read `velra status` waited for it
 /// (measured: the process exited at 3.1 s, its output ended at 30.5 s; D138).
-fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Option<String> {
+pub(crate) fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Option<String> {
     use std::io::Read;
     let mut child = cmd
         .stdin(Stdio::null())

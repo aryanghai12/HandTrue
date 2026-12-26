@@ -18,7 +18,7 @@ Velra needs no configuration. Everything on this page is optional.
 
 Velra's state lives in **`$VELRA_HOME`**: by default `~/.velra`, or
 `%USERPROFILE%\.velra` on Windows. On POSIX the directory is created `0700`
-and files `0600`. Velra never writes inside your repository.
+and files `0600`.
 
 | Path | Contents | Safe to delete? |
 |---|---|---|
@@ -30,14 +30,18 @@ and files `0600`. Velra never writes inside your repository.
 | `logs/debug.log` | per-invocation timing and delivery lines, only with `VELRA_LOG=debug` | yes |
 | `backups/settings.json.<timestamp>.bak` | your Claude Code settings as they were before each `enable`/`disable` | kept even by `--purge` |
 | `state.json` | what `velra enable` did: binary path, settings path, versions | rewritten by `enable` |
+| `options.json` | which parts are off, everywhere or by project (`velra set`) | the parts it controls stay off until `velra enable` |
+| `state-files/` | which repositories hold a state file, for `disable` | no |
 | `config.toml` | your optional settings | yours |
 | `disabled` | if this file exists, every hook exits immediately | yours: the kill switch |
-| `bin/`, `cache/` | installer binary; npm launcher download cache | by uninstalling |
+| `bin/`, `cache/` | installer binary; npm launcher download cache; `cache/held/`, which returns to a session were held | by uninstalling |
 | `velra.db.corrupt-*` | a database Velra could not open, moved aside before starting fresh | after you have looked |
 | `velra.db.rotate-lock` | an empty file locked while one process moves a corrupt database aside | yes, while no hook is running |
 
-The one file outside `$VELRA_HOME` that Velra edits is your user-level
-Claude Code settings file ([Hook registration](#hook-registration)).
+Outside `$VELRA_HOME` Velra edits your user-level Claude Code settings file
+([Hook registration](#hook-registration)), installs `skills/pickup/SKILL.md`
+beside it, and writes `.velra/STATE.md` in Git repositories
+([Pickup](PICKUP.md#the-state-file)). `velra disable` takes all three out.
 
 ## `config.toml`
 
@@ -109,6 +113,10 @@ events, each running `<absolute path to velra> <args>`:
 
 The timeouts are Claude Code's limits. Velra's own watchdog ends a
 synchronous hook after 250 ms ([Failure behaviour](#failure-behaviour)).
+
+`enable` also adds `"attribution": {"commit": "", "pr": ""}`, which turns off
+Claude Code's co-author line, unless the file already has `attribution` or
+`includeCoAuthoredBy`. `disable` removes it if it is unchanged.
 
 Only Velra's own handlers are ever added or removed, and `enable` reduces
 Velra handlers registered under several binary paths to one. Your other

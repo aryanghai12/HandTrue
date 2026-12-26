@@ -62,7 +62,9 @@ Two crates. `velra-core` holds the logic and never talks to Claude Code;
 | `crates/velra/src/main.rs` | Dispatches `velra hook <event>` and `velra reduce` straight from `argv`, before clap, logging or any global setup. Everything else goes to the CLI. |
 | `crates/velra/src/hook.rs` | The hook runtime: read stdin, normalise, redact, append, deliver. Watchdog, panic containment, one JSON object on stdout at most. |
 | `crates/velra/src/normalize.rs` | Claude Code hook input to a normalised, redacted payload, with per-field size caps. |
-| `crates/velra/src/cli.rs` | `enable`, `disable`, `status`, `inspect`, `doctor`, `restore`. The hook path never reaches it. |
+| `crates/velra/src/cli.rs` | `setup`, `enable`, `disable`, `set`, `pickup`, `status`, `inspect`, `doctor`, `restore`. The hook path never reaches it. |
+| `crates/velra/src/pickup.rs`, `held.rs`, `statefile.rs`, `gitcmd.rs` | `/pickup` and `velra pickup`; the held message; `.velra/STATE.md`; the one `git log` a hook may start. |
+| `crates/velra/src/options.rs`, `setup.rs` | Which parts are on; what `enable` sets up besides the hooks. |
 | `crates/velra/src/restore.rs` | `velra restore`: session discovery (ledger and transcripts) and the picker. |
 | `crates/velra/src/inspect.rs` | Previews, section detail, `--trace` output. |
 | `crates/velra/src/settings.rs` | Comment-preserving edits to Claude Code's `settings.json`; the hook registration table. |
@@ -78,8 +80,10 @@ Two crates. `velra-core` holds the logic and never talks to Claude Code;
 | `crates/velra-core/src/render.rs` | The pure renderer and the truncation ladder. |
 | `crates/velra-core/src/checkpoint.rs`, `continuation.rs` | The in-session path: frozen checkpoints and the delivery state machine. |
 | `crates/velra-core/src/restore.rs`, `staging.rs` | The cross-session path: build, stage, claim. |
+| `crates/velra-core/src/handoff.rs`, `evidence.rs`, `changes.rs`, `todo.rs` | What `/pickup` hands over: checks and what changed since, open items, the lines to read first. |
+| `crates/velra-core/src/coauthor.rs` | Finds AI attribution in commit and pull request text. |
 | `crates/velra-core/src/workspace.rs` | The single definition of workspace identity. |
-| `crates/velra-core/src/transcript.rs` | Tolerant reading of Claude Code transcript headers, for picker labels only. |
+| `crates/velra-core/src/transcript.rs` | Tolerant reading of Claude Code transcript headers, for picker labels; and the size and age of a conversation, for the held message. |
 | `crates/velra-core/src/provenance.rs` | `velra inspect --trace`: presence per layer and the first loss. |
 | `crates/velra-core/src/redact.rs`, `paths.rs`, `hash.rs`, `text.rs`, `time.rs` | Redaction, path identity and sensitive paths, blake3 hashing, token estimation, time formatting. |
 
@@ -331,7 +335,7 @@ detector list and the residual risks are in [SECURITY.md](../SECURITY.md).
 | event order and replay | `crates/velra-core/src/order.rs`, `reducer.rs` |
 | workspace identity | `crates/velra-core/src/workspace.rs` |
 | `--trace` | `crates/velra-core/src/provenance.rs` |
-| every design decision | [DECISIONS.md](../DECISIONS.md) (D1–D150) |
+| every design decision | [DECISIONS.md](../DECISIONS.md) (D1–D163) |
 
 ---
 

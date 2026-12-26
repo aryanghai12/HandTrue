@@ -309,7 +309,9 @@ async function resolveBinary() {
 
 async function main() {
   const bin = await resolveBinary();
-  const result = spawnSync(bin, process.argv.slice(2), { stdio: "inherit" });
+  // `npx velra` alone sets Velra up: it lists every change and asks first.
+  const args = process.argv.slice(2);
+  const result = spawnSync(bin, args.length ? args : ["setup"], { stdio: "inherit" });
 
   if (result.error) {
     const hint =

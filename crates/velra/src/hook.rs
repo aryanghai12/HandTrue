@@ -5,6 +5,8 @@
 use crate::home::{self, Config};
 use crate::log;
 use crate::normalize::{self, FileResponse, HookInput, ShellResponse, ToolInput};
+use crate::options::{Feature, Options};
+use crate::{gitcmd, held, pickup, settings, statefile};
 use std::io::{Read, Write};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -16,7 +18,10 @@ use velra_core::db::{self, Db, DbError, Role};
 use velra_core::event::{limits, FileObservation, GitObservation, NewEvent, Payload, ProjectInfo};
 use velra_core::model::{hook_event as he, tools, Channel, ContinuationState, Trigger};
 use velra_core::reducer::{self, ReduceOptions};
-use velra_core::{eventlog, git, hash, paths, shell, spool, text};
+use velra_core::{
+    changes, coauthor, eventlog, evidence, git, handoff, hash, paths, shell, spool, text, time,
+    todo,
+};
 
 /// Watchdog for synchronous hooks (§4).
 const WATCHDOG_SYNC_MS: u64 = 250;
@@ -26,6 +31,14 @@ const WATCHDOG_REDUCE_MS: u64 = 1_000;
 const REDUCE_DEADLINE_MS: u64 = 900;
 /// Bounded reducer pass at PreCompact (§15.2).
 const PRECOMPACT_REDUCE_MS: u64 = 6;
+/// When a synchronous hook stops looking at the disk and the ledger for what
+/// it shows, counted from its start and inside the watchdog: what is not
+/// known by then is said to be unknown (DECISIONS D158).
+const LOOK_UNTIL_MS: u64 = 170;
+/// The latest a synchronous hook starts writing the state file.
+const STATE_FILE_UNTIL_MS: u64 = 200;
+/// Longest wait for `git log` after a commit.
+const GIT_LOG_MS: u64 = 120;
 /// Hard cap on stdin (§8.1 rule 4).
 const MAX_STDIN: usize = 64 * 1024 * 1024;
 /// Stdin a `UserPromptSubmit` is parsed from. Larger input is not parsed:
@@ -46,6 +59,11 @@ const GIT_HASH_MAX_FILES: usize = 64;
 
 /// Guards stdout so the watchdog can never truncate a partial write.
 static EMITTED: Mutex<bool> = Mutex::new(false);
+
+/// Whether this hook has written its one object already.
+fn emitted() -> bool {
+    *EMITTED.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn emit(json: &str) -> bool {
     let mut guard = EMITTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -309,7 +327,7 @@ fn dispatch(sub: &str, ts_ms: i64, home: Option<&Path>, started: &Instant) -> Re
     stage(STAGE_READ);
     mark("stdin", started);
     if sub == "reduce" {
-        return run_reduce(home, ts_ms);
+        return run_reduce(home, ts_ms, &raw, started);
     }
     if sub == "user-prompt-submit" && total > cap {
         return user_prompt_oversize(home, ts_ms, &raw, total);
@@ -343,7 +361,8 @@ fn dispatch(sub: &str, ts_ms: i64, home: Option<&Path>, started: &Instant) -> Re
     {
         std::thread::sleep(Duration::from_millis(ms));
     }
-    let ctx = Ctx::new(home, sub, ts_ms, input, session_id, malformed);
+    let mut ctx = Ctx::new(home, sub, ts_ms, input, session_id, malformed);
+    ctx.started = *started;
     stage(STAGE_CONTEXT);
     mark("context", started);
     if malformed {
@@ -457,6 +476,8 @@ struct Ctx<'a> {
     project_id: String,
     is_git: bool,
     config: Config,
+    /// When the process started, which its deadlines count from.
+    started: Instant,
 }
 
 impl<'a> Ctx<'a> {
@@ -487,7 +508,44 @@ impl<'a> Ctx<'a> {
             project_id,
             is_git,
             config: Config::load(home),
+            started: Instant::now(),
         }
+    }
+
+    /// Whether `feature` runs in this workspace (`crate::options`).
+    fn on(&self, feature: Feature) -> bool {
+        Options::load(self.home).is_some_and(|o| o.on(feature, &self.project_id))
+    }
+
+    /// The moment `ms` after the hook started.
+    fn at(&self, ms: u64) -> Instant {
+        #[cfg(feature = "fault-injection")]
+        if std::env::var_os("VELRA_TEST_WATCHDOG_MS").is_some() {
+            return self.started + Duration::from_millis(watchdog_ms(ms));
+        }
+        self.started + Duration::from_millis(ms)
+    }
+
+    /// Folds what is recorded into the ledger's tables. Whether all of it is.
+    fn catch_up(&self, db: &mut Db, with_spool: bool) -> bool {
+        let opts = ReduceOptions {
+            deadline: Some(self.at(LOOK_UNTIL_MS)),
+            batch: 50,
+            spool_dir: with_spool.then(|| home::spool_dir(self.home)),
+            render: self.config.render(),
+        };
+        reducer::reduce(&mut db.conn, &opts).is_ok_and(|s| s.caught_up)
+    }
+
+    /// Adds `text` to the conversation, if nothing was written yet.
+    fn add_context(&self, text: &str) -> bool {
+        let json = serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": self.hook_event(),
+                "additionalContext": text,
+            }
+        });
+        emit(&json.to_string())
     }
 
     fn hook_event(&self) -> &'static str {
@@ -1001,7 +1059,63 @@ fn session_start(ctx: &Ctx<'_>) -> Result<(), String> {
     // source against the capsule's own `deliver_on`, so the three arms above
     // leave a `velra restore` capsule — which names `startup` — untouched.
     ctx.deliver_staged(&source);
+    if matches!(source.as_str(), "startup" | "clear")
+        && !emitted()
+        && ctx.on(Feature::PlanSuggestion)
+    {
+        ctx.add_context(PLAN_SUGGESTION);
+    }
     Ok(())
+}
+
+/// What an agent is asked at the start of a session: an open list is what the
+/// next session gets under "Open" (DECISIONS D157). Never asked twice, and
+/// nothing waits for it.
+const PLAN_SUGGESTION: &str =
+    "From Velra, which keeps a local record of this work so that a later \
+session can continue it: for work that takes several steps, write a short task list with your task \
+tool before the first edit, and mark items as they are finished. Skip it for small fixes and for \
+questions. No need to mention this.";
+
+/// A typed `/pickup`: adds the handoff, or the list to choose from, to the
+/// message. Without it -- no time, no database -- the skill has the agent run
+/// `velra pickup` instead.
+fn pick_up(ctx: &Ctx<'_>, db: &mut Db, arg: &str) {
+    let caught_up = ctx.catch_up(db, true);
+    if !caught_up && Instant::now() >= ctx.at(LOOK_UNTIL_MS) {
+        return;
+    }
+    let request = pickup::Request {
+        project_id: &ctx.project_id,
+        current: Some(&ctx.session_id),
+        arg,
+        now_ms: ctx.ts_ms,
+        deadline: Some(ctx.at(LOOK_UNTIL_MS)),
+    };
+    let answer = match pickup::answer(&db.conn, &request) {
+        Ok(a) => a,
+        Err(e) => {
+            log::debug(
+                Some(ctx.home),
+                &ctx.label,
+                Some(&ctx.session_id),
+                format!("pickup: {e}"),
+            );
+            return;
+        }
+    };
+    let source = match &answer {
+        pickup::Answer::Handoff { session_id, .. } => Some(session_id.clone()),
+        _ => None,
+    };
+    let bin = home::State::load(ctx.home)
+        .bin_path
+        .unwrap_or_else(|| "velra".to_string());
+    let delivered = ctx.add_context(&pickup::for_agent(answer, &bin, ctx.ts_ms));
+    if let Some(source) = source.filter(|_| delivered) {
+        let ev = pickup::event(&ctx.session_id, &ctx.project_id, &source, ctx.ts_ms);
+        ctx.append_with(db, &ev);
+    }
 }
 
 fn user_prompt_submit(ctx: &Ctx<'_>) -> Result<(), String> {
@@ -1024,6 +1138,24 @@ fn user_prompt_submit(ctx: &Ctx<'_>) -> Result<(), String> {
             ..Default::default()
         };
         arm_pending(home::spool_dir(ctx.home), &ctx.new_event(placeholder));
+    }
+    // Before the prompt is recorded: one that is held never reached the model,
+    // and the user sends it again (D161).
+    if let Some(prompt) = ctx
+        .input
+        .prompt
+        .as_deref()
+        .filter(|_| ctx.agent_id.is_none())
+    {
+        if ctx.on(Feature::HeldMessage) {
+            let transcript = ctx.input.transcript_path.as_deref();
+            let text = held::hold(ctx.home, &ctx.session_id, transcript, prompt, ctx.ts_ms);
+            let json = |t| serde_json::json!({ "decision": "block", "reason": t }).to_string();
+            if text.is_some_and(|t| emit(&json(t))) {
+                disarm_pending();
+                return Ok(());
+            }
+        }
     }
     // A deadline that fires while the prompt is being processed, on demand.
     #[cfg(feature = "fault-injection")]
@@ -1066,6 +1198,12 @@ fn user_prompt_submit(ctx: &Ctx<'_>) -> Result<(), String> {
     };
     ctx.ingest_evidence(&mut db);
     ctx.reconcile(&mut db);
+    if let Some(arg) = ctx.input.prompt.as_deref().and_then(pickup::typed) {
+        pick_up(ctx, &mut db, &arg);
+        if emitted() {
+            return Ok(());
+        }
+    }
     ctx.deliver(&mut db, Channel::UserPrompt);
     Ok(())
 }
@@ -1106,6 +1244,67 @@ fn user_prompt_oversize(home: &Path, ts_ms: i64, raw: &[u8], total: usize) -> Re
     Ok(())
 }
 
+/// A commit message kept in a file, up to a size no message reaches.
+fn message_file(ctx: &Ctx<'_>, path: &str) -> Option<String> {
+    let path = ctx.resolve(path);
+    // Asked before it is opened: opening a named pipe waits for its writer.
+    if !path.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(256 * 1024)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+
+/// After a commit: asks the agent to amend a commit it just made that names
+/// an AI as co-author, when it is not pushed. The line can come from where no
+/// command shows it, a commit template or a script (DECISIONS D160). Velra
+/// changes no commit itself.
+fn ask_to_amend(ctx: &Ctx<'_>, command: &str) {
+    // An amend that kept the line is not asked about again: something in the
+    // repository puts it there, and asking would go on for ever.
+    if emitted() || command.contains("--amend") || !ctx.on(Feature::CoAuthor) {
+        return;
+    }
+    let left = ctx
+        .at(LOOK_UNTIL_MS + 40)
+        .saturating_duration_since(Instant::now());
+    if left < Duration::from_millis(20) || settings::attribution_wanted(&ctx.root) {
+        return;
+    }
+    let dir = ctx
+        .input
+        .cwd
+        .as_deref()
+        .map_or(ctx.root.clone(), PathBuf::from);
+    // Commit times have whole seconds. Without a duration the command may
+    // have run for as long as a tool call may.
+    let began = ctx.ts_ms - ctx.input.duration_ms.unwrap_or(10 * 60 * 1000) - 1_000;
+    let wait = if cfg!(feature = "fault-injection") {
+        left
+    } else {
+        left.min(Duration::from_millis(GIT_LOG_MS))
+    };
+    let named: Vec<(gitcmd::Commit, String)> = gitcmd::unpushed(&dir, wait)
+        .into_iter()
+        .filter(|c| c.ts_ms >= began)
+        .filter_map(|c| coauthor::attribution(&c.message).map(|line| (c, line)))
+        .collect();
+    let Some((head, line)) = named.iter().find(|(c, _)| c.is_head) else {
+        return;
+    };
+    ctx.add_context(&format!(
+        "Velra: commit {} carries an AI attribution line (`{line}`), and the user has chosen not to \
+         have those. It is not pushed. Amend it now: `git commit --amend` with the same message \
+         without that line. Keep human co-authors, the content and everything else as it is.",
+        text::prefix_bytes(&head.sha, 8)
+    ));
+}
+
 fn pre_tool_use(ctx: &Ctx<'_>) -> Result<(), String> {
     let tool = ctx.tool_name().to_string();
     let ti = ToolInput::parse(ctx.input.tool_input);
@@ -1131,9 +1330,30 @@ fn pre_tool_use(ctx: &Ctx<'_>) -> Result<(), String> {
     let Some(command) = ti.command.as_deref() else {
         return Ok(());
     };
-    let effects = shell::git_effects_in(command, shell::Dialect::for_tool(&tool), &|p| {
-        ctx.resolve(p).is_file()
-    });
+    let dialect = shell::Dialect::for_tool(&tool);
+    if let Some(line) = coauthor::in_command(command, dialect, &|p| message_file(ctx, p)) {
+        // The option is read only now: nearly every command has no such line.
+        if ctx.on(Feature::CoAuthor) && !settings::attribution_wanted(&ctx.root) {
+            let json = serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": he::PRE_TOOL_USE,
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": format!(
+                        "Velra: this puts an AI attribution line into the commit or pull request \
+                         (`{line}`), and the user has chosen not to have those. Run it again \
+                         without that line; keep any human co-authors and everything else as it \
+                         is. If this repository requires the line, the user can run `velra set \
+                         coauthor off --here`."
+                    ),
+                }
+            });
+            // The command does not run, so there is nothing to observe.
+            if emit(&json.to_string()) {
+                return Ok(());
+            }
+        }
+    }
+    let effects = shell::git_effects_in(command, dialect, &|p| ctx.resolve(p).is_file());
     if !effects.any() {
         // Not a restore-family or commit command: nothing to observe.
         return Ok(());
@@ -1248,7 +1468,14 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
             git_effects = Some(effects);
             payload.cwd_real = ctx.cwd_real();
         }
+    } else if tools::is_todo(&tool) && !failure {
+        let json = |raw: Option<&serde_json::value::RawValue>| {
+            raw.and_then(|r| serde_json::from_str(r.get()).ok())
+                .unwrap_or(serde_json::Value::Null)
+        };
+        payload.todo = todo::read(&tool, &json(ctx.input.tool_input), &json(response));
     }
+    let committed = git_effects.as_ref().is_some_and(|e| e.commit);
     normalize::enforce_budget(&mut payload, limits::PAYLOAD);
     if tools::is_shell(&tool) {
         // Which workspace files a test, build or lint run's output names is a
@@ -1298,6 +1525,9 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
             format!("live lookup: {e}"),
         ),
     }
+    if committed {
+        ask_to_amend(ctx, ti.command.as_deref().unwrap_or(""));
+    }
     Ok(())
 }
 
@@ -1330,6 +1560,12 @@ const STOP_SCAN_BUDGET_MS: u64 = 80;
 fn stop(ctx: &Ctx<'_>) -> Result<(), String> {
     let mut payload = Payload {
         stop_hook_active: ctx.input.stop_hook_active,
+        agent_message: ctx
+            .input
+            .last_assistant_message
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .map(normalize::message_ends),
         ..Default::default()
     };
     // The turn-end scan is taken here, when the turn ends, and carried in the
@@ -1354,6 +1590,68 @@ fn stop(ctx: &Ctx<'_>) -> Result<(), String> {
     ));
     ctx.append_with(&mut db, &ctx.new_event(payload));
     ctx.reconcile(&mut db);
+    if ctx.agent_id.is_none() {
+        turn_ended(ctx, &mut db);
+    }
+    Ok(())
+}
+
+/// The evidence line and the state file, once the turn is recorded. Whatever
+/// cannot be known in time is left unsaid; the turn is over either way.
+fn turn_ended(ctx: &Ctx<'_>, db: &mut Db) {
+    let line_on = ctx.on(Feature::EvidenceLine);
+    let file_on = ctx.is_git && ctx.on(Feature::StateFile);
+    if !(line_on || file_on) || !ctx.catch_up(db, false) {
+        return;
+    }
+    let done = (|| -> rusqlite::Result<()> {
+        let conn = &db.conn;
+        let sid = ctx.session_id.as_str();
+        let since = handoff::since_ms(conn, sid)?;
+        let seen = changes::since(&ctx.root, since, Some(ctx.at(LOOK_UNTIL_MS)));
+        let tz = time::local_offset_secs(ctx.ts_ms);
+        if line_on {
+            if let Some(line) = evidence::turn_line(conn, sid, &ctx.root, &seen, ctx.ts_ms, tz)? {
+                emit(&serde_json::json!({ "systemMessage": line }).to_string());
+            }
+        }
+        if file_on && Instant::now() < ctx.at(STATE_FILE_UNTIL_MS) {
+            write_state_file(ctx, conn, &seen, tz)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = done {
+        log::debug(
+            Some(ctx.home),
+            &ctx.label,
+            Some(&ctx.session_id),
+            format!("turn summary: {e}"),
+        );
+    }
+}
+
+fn write_state_file(
+    ctx: &Ctx<'_>,
+    conn: &rusqlite::Connection,
+    seen: &changes::Changes,
+    tz: i32,
+) -> rusqlite::Result<()> {
+    let Some(h) = handoff::load_seen(conn, &ctx.session_id, ctx.ts_ms, tz, seen)? else {
+        return Ok(());
+    };
+    // A session that only read or talked has no state to keep, and must not
+    // replace that of the one that worked.
+    if !h.worked {
+        return Ok(());
+    }
+    if let Err(e) = statefile::write(ctx.home, &ctx.root, &ctx.project_id, &h.for_state_file()) {
+        log::debug(
+            Some(ctx.home),
+            &ctx.label,
+            Some(&ctx.session_id),
+            format!("state file: {e}"),
+        );
+    }
     Ok(())
 }
 
@@ -1513,7 +1811,9 @@ fn pre_compact(ctx: &Ctx<'_>) -> Result<(), String> {
     Ok(())
 }
 
-fn run_reduce(home: &Path, _ts_ms: i64) -> Result<(), String> {
+/// The asynchronous reduction, and the state file after it: an agent killed
+/// in the middle of a turn never reaches the Stop hook.
+fn run_reduce(home: &Path, ts_ms: i64, raw: &[u8], started: &Instant) -> Result<(), String> {
     if home::ensure_home(home).is_err() {
         return Ok(());
     }
@@ -1538,6 +1838,22 @@ fn run_reduce(home: &Path, _ts_ms: i64) -> Result<(), String> {
                     stats.processed, stats.spool_ingested
                 ),
             );
+            let input = normalize::parse(raw).unwrap_or_default();
+            let session_id = input.session_id.clone().filter(|s| !s.is_empty());
+            if let (Some(session_id), true) = (session_id, stats.caught_up) {
+                let mut ctx = Ctx::new(home, "reduce", ts_ms, input, session_id, false);
+                ctx.started = *started;
+                if ctx.is_git && ctx.on(Feature::StateFile) {
+                    let written = handoff::since_ms(&db.conn, &ctx.session_id).and_then(|since| {
+                        let until = ctx.at(REDUCE_DEADLINE_MS);
+                        let seen = changes::since(&ctx.root, since, Some(until));
+                        write_state_file(&ctx, &db.conn, &seen, time::local_offset_secs(ts_ms))
+                    });
+                    if let Err(e) = written {
+                        log::debug(Some(home), "reduce", None, format!("state file: {e}"));
+                    }
+                }
+            }
             Ok(())
         }
         Err(DbError::Busy) => Ok(()),

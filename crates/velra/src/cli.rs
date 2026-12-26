@@ -3,8 +3,11 @@
 use crate::compat::{self, Features};
 use crate::home::{self, Config, State};
 use crate::inspect::{self, Section};
+use crate::options::{Feature, Options};
+use crate::pickup::{self, Answer};
 use crate::restore as restore_ui;
 use crate::settings;
+use crate::setup;
 use clap::{Parser, Subcommand};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -186,13 +189,46 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Register Velra's hooks in your Claude Code settings.
+    /// Show everything Velra would change, ask once, and set it up.
+    ///
+    /// This is what `npx velra` runs. `velra disable` takes it all out again.
+    Setup {
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Continue earlier work: print what a session of this project left.
+    ///
+    /// In Claude Code, type `/pickup`. Without an argument this lists the
+    /// recent work when there is more than one session, and prints the handoff
+    /// when there is one.
+    Pickup {
+        /// A number from the list, a session id, or the start of one.
+        which: Vec<String>,
+        /// Only list the sessions.
+        #[arg(long)]
+        list: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Turn one part of Velra on or off; without arguments, list them.
+    Set {
+        /// coauthor, evidence-line, held-message, state-file or
+        /// plan-suggestion.
+        feature: Option<String>,
+        /// on or off.
+        value: Option<String>,
+        /// Only in the current project.
+        #[arg(long)]
+        here: bool,
+    },
+    /// Set Velra up without asking: hooks, skill and defaults.
     Enable {
         /// Print the change as a diff without writing anything.
         #[arg(long)]
         dry_run: bool,
     },
-    /// Remove Velra's hooks from your Claude Code settings.
+    /// Remove everything Velra added, and restore your settings.
     Disable {
         /// Also delete ~/.velra (backups are kept).
         #[arg(long)]
@@ -371,6 +407,13 @@ pub fn run() -> i32 {
 
 fn dispatch(command: Command) -> i32 {
     match command {
+        Command::Setup { yes } => cmd_setup(yes),
+        Command::Pickup { which, list, json } => cmd_pickup(&which.join(" "), list, json),
+        Command::Set {
+            feature,
+            value,
+            here,
+        } => cmd_set(feature.as_deref(), value.as_deref(), here),
         Command::Enable { dry_run } => cmd_enable(dry_run),
         Command::Disable {
             purge,
@@ -425,6 +468,211 @@ fn no_database(json: bool, home: &Path) -> i32 {
     1
 }
 
+fn cmd_setup(yes: bool) -> i32 {
+    let Some(home) = require_home(false) else {
+        return 1;
+    };
+    let Some(settings_path) = settings::settings_path() else {
+        return fail(false, "Could not determine the Claude Code settings path.");
+    };
+    println!("{}", setup::screen(&home, &settings_path));
+    if !yes && !confirm("Set this up?") {
+        println!("Nothing was changed. Run `velra setup --yes` to set it up without being asked.");
+        return 1;
+    }
+    println!();
+    cmd_enable(false)
+}
+
+fn cmd_set(feature: Option<&str>, value: Option<&str>, here: bool) -> i32 {
+    let Some(home) = require_home(false) else {
+        return 1;
+    };
+    let loaded = Options::load(&home);
+    let conn = open_db_ro(&home);
+    let (project_id, root) = workspace_for_cwd(conn.as_ref().map(|d| &d.conn));
+    let Some(name) = feature else {
+        let Some(options) = loaded else {
+            return fail(false, "Not set up yet. Run `velra setup`.");
+        };
+        for f in Feature::ALL {
+            let state = match (options.on(*f, ""), options.on(*f, &project_id)) {
+                (true, true) => "on",
+                (true, false) => "off in this project",
+                (false, _) => "off",
+            };
+            println!("  {:<16} {state:<20} {}", f.name(), f.about());
+        }
+        println!(
+            "\nChange one with `velra set <name> on|off`, or add --here for this project only."
+        );
+        return 0;
+    };
+    let Some(f) = Feature::parse(name) else {
+        let names: Vec<&str> = Feature::ALL.iter().map(|f| f.name()).collect();
+        return fail(
+            false,
+            format!("Unknown name {name}. Use one of: {}.", names.join(", ")),
+        );
+    };
+    let on = match value {
+        Some("on") => true,
+        Some("off") => false,
+        _ => return fail(false, format!("Say `velra set {name} on` or `off`.")),
+    };
+    // A file that is there and cannot be read holds choices; it is not
+    // replaced with ones the user did not make.
+    let Some(mut options) = loaded else {
+        return fail(
+            false,
+            if crate::options::path(&home).exists() {
+                format!(
+                    "{} cannot be read. Fix or delete it, then run `velra enable`.",
+                    crate::options::path(&home).display()
+                )
+            } else {
+                "Not set up yet. Run `velra setup`.".to_string()
+            },
+        );
+    };
+    options.set(f, on, here.then_some((project_id.as_str(), root.as_str())));
+    if let Err(e) = options.save(&home) {
+        return fail(false, format!("Could not save the change: {e}"));
+    }
+    if f == Feature::CoAuthor && !here {
+        if let Err(e) = setup::sync_attribution(&home, on) {
+            println!(
+                "{} The attribution setting was not changed: {e}",
+                warn_mark()
+            );
+        }
+    }
+    if f == Feature::StateFile && !on {
+        let root = here.then(|| Path::new(root.as_str()));
+        crate::statefile::remove(&home, root);
+    }
+    println!(
+        "{} {} is {}{}.",
+        ok_mark(),
+        f.name(),
+        if on { "on" } else { "off" },
+        if here {
+            format!(" in {root}")
+        } else {
+            String::new()
+        }
+    );
+    if on && here && !options.on(f, &project_id) {
+        println!(
+            "{} It is still off everywhere: `velra set {} on`.",
+            warn_mark(),
+            f.name()
+        );
+    }
+    if f == Feature::CoAuthor && here && !on {
+        println!(
+            "  Claude Code's own line stays off through your user settings. For this project, set\n  \
+             \"includeCoAuthoredBy\": true in its .claude/settings.json."
+        );
+    }
+    0
+}
+
+fn cmd_pickup(which: &str, list: bool, json: bool) -> i32 {
+    let Some(home) = require_home(json) else {
+        return 1;
+    };
+    let Some(mut db) = open_db_ro(&home) else {
+        return no_database(json, &home);
+    };
+    if let Err(e) = reducer::reduce_all(&mut db.conn, Some(&home::spool_dir(&home))) {
+        // To stderr: stdout is the handoff an agent reads.
+        remark(true, format!("Could not catch up the reducer: {e}"));
+    }
+    let now = velra_core::time::now_ms();
+    let (project_id, root) = workspace_for_cwd(Some(&db.conn));
+    // Set by Claude Code in the commands an agent runs.
+    let session = std::env::var("CLAUDE_CODE_SESSION_ID")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let deadline = Some(std::time::Instant::now() + Duration::from_secs(5));
+    let answer = if list {
+        velra_core::handoff::entries(&db.conn, &project_id, session.as_deref(), 20, deadline)
+            .map(Answer::List)
+    } else {
+        let request = pickup::Request {
+            project_id: &project_id,
+            current: session.as_deref(),
+            arg: which,
+            now_ms: now,
+            deadline,
+        };
+        pickup::answer(&db.conn, &request)
+    };
+    let answer = match answer {
+        Ok(a) => a,
+        Err(e) => return fail(json, e),
+    };
+    match answer {
+        Answer::Handoff { session_id, text } => {
+            if let Some(current) = session.filter(|s| *s != session_id) {
+                let ev = pickup::event(&current, &project_id, &session_id, now);
+                if velra_core::eventlog::append(&mut db.conn, &ev).is_err() {
+                    let _ = velra_core::spool::write(&home::spool_dir(&home), &ev);
+                }
+            }
+            if json {
+                let value = serde_json::json!({
+                    "session_id": session_id,
+                    "tokens": velra_core::text::estimate_tokens(&text),
+                    "handoff": text,
+                });
+                println!("{}", json_text(&value).unwrap_or_default());
+            } else {
+                println!("{text}");
+            }
+            0
+        }
+        Answer::List(entries) if !entries.is_empty() => {
+            let entries = pickup::with_titles(entries);
+            if json {
+                let rows: Vec<serde_json::Value> = entries
+                    .iter()
+                    .map(|e| {
+                        serde_json::json!({
+                            "session_id": e.session_id,
+                            "title": e.title,
+                            "last_event_ms": e.last_event_ms,
+                            "evidence": e.brief,
+                        })
+                    })
+                    .collect();
+                let value = serde_json::json!({ "workspace_root": root, "sessions": rows });
+                println!("{}", json_text(&value).unwrap_or_default());
+            } else {
+                println!("Recent work in this project");
+                print!("{}", pickup::rows(&entries, now));
+                if session.is_some() {
+                    println!("\nAsk the user which one, then run `velra pickup <id>`.");
+                } else {
+                    println!("\nIn Claude Code, type `/pickup <number>`, or see one here with `velra pickup <number>`.");
+                }
+            }
+            0
+        }
+        Answer::List(_) | Answer::Nothing if json => {
+            let value = serde_json::json!({ "workspace_root": root, "sessions": [] });
+            println!("{}", json_text(&value).unwrap_or_default());
+            0
+        }
+        Answer::List(_) | Answer::Nothing => {
+            println!("No earlier work is recorded for {root}.");
+            0
+        }
+        Answer::NoSuch(why) => fail(json, format!("Nothing was picked up: {why}.")),
+    }
+}
+
 fn cmd_enable(dry_run: bool) -> i32 {
     let Some(home) = require_home(false) else {
         return 1;
@@ -460,7 +708,11 @@ fn cmd_enable(dry_run: bool) -> i32 {
     let detection = compat::detect(Duration::from_secs(3));
     let features = Features::for_version(detection.version());
     let bin = stable_bin_path();
-    match settings::enable(&settings_path, &home, &bin, &features, dry_run) {
+    let options = Options::load(&home);
+    let first_time = options.is_none();
+    let options = options.unwrap_or_default();
+    let attribution = options.on(Feature::CoAuthor, "");
+    match settings::enable(&settings_path, &home, &bin, &features, attribution, dry_run) {
         Ok(outcome) => {
             if let Some(diff) = outcome.diff {
                 if diff.trim().is_empty() {
@@ -469,6 +721,8 @@ fn cmd_enable(dry_run: bool) -> i32 {
                     print!("{diff}");
                     println!("\n(dry run: nothing was written)");
                 }
+                println!();
+                println!("{}", setup::others(&home, &settings_path));
                 return 0;
             }
             if claude_missing {
@@ -488,9 +742,37 @@ fn cmd_enable(dry_run: bool) -> i32 {
                 state.enabled_ms = Some(velra_core::time::now_ms());
                 state.last_backup = outcome.backup.as_ref().map(|p| p.display().to_string());
             }
+            state.attribution_added |= outcome.attribution;
             let _ = state.save(&home);
+            // A file that is there but cannot be read holds the user's
+            // choices; it is left for them to look at.
+            if first_time {
+                if crate::options::path(&home).exists() {
+                    println!(
+                        "{} {} cannot be read, so the parts it controls stay off. Fix or delete it, then run `velra enable`.",
+                        warn_mark(),
+                        crate::options::path(&home).display()
+                    );
+                } else if let Err(e) = options.save(&home) {
+                    println!("{} Could not save the options: {e}", warn_mark());
+                }
+            }
+            let skill = setup::install_skill(&settings_path, &bin);
+            match &skill {
+                Ok(setup::Skill::Foreign(p)) => println!(
+                    "{} {} is not Velra's, so it was left alone and /pickup is not installed. \
+                     `velra pickup` does the same.",
+                    warn_mark(),
+                    p.display()
+                ),
+                Err(e) => println!(
+                    "{} Could not install /pickup: {e}. `velra pickup` does the same.",
+                    warn_mark()
+                ),
+                Ok(_) => {}
+            }
 
-            if !outcome.changed {
+            if !outcome.changed && !first_time {
                 println!("{} Velra already enabled.", ok_mark());
                 return 0;
             }
@@ -521,8 +803,11 @@ fn cmd_enable(dry_run: bool) -> i32 {
                 );
             }
             println!();
+            if first_time {
+                println!("{}\n", setup::others(&home, &settings_path));
+            }
             println!("Nothing else required. Keep coding normally.");
-            println!("Tip: `velra restore` carries a session's state into your next one; `velra inspect` previews it.");
+            println!("Tip: type /pickup in a new session to continue earlier work.");
             0
         }
         Err(e) => {
@@ -560,7 +845,13 @@ fn cmd_disable(purge: bool, yes: bool, dry_run: bool) -> i32 {
     let state = State::load(&home);
     // Remove the `hooks` key only if it did not exist before `enable` (§6.4).
     let remove_hooks_key = state.hooks_existed_before == Some(false);
-    match settings::disable(&settings_path, &home, remove_hooks_key, dry_run) {
+    match settings::disable(
+        &settings_path,
+        &home,
+        remove_hooks_key,
+        state.attribution_added,
+        dry_run,
+    ) {
         Ok(outcome) => {
             if let Some(diff) = outcome.diff {
                 if diff.trim().is_empty() {
@@ -569,8 +860,19 @@ fn cmd_disable(purge: bool, yes: bool, dry_run: bool) -> i32 {
                     print!("{diff}");
                     println!("\n(dry run: nothing was written)");
                 }
+                for line in setup::removable(&home, &settings_path) {
+                    println!("  Would also remove {line}");
+                }
                 return 0;
             }
+            // Not when nothing was enabled by this home: there is no state
+            // then, and nothing of it to update.
+            if state.attribution_added {
+                let mut state = state;
+                state.attribution_added = false;
+                let _ = state.save(&home);
+            }
+            let removed = setup::remove_extras(&home, &settings_path);
             if outcome.changed {
                 println!(
                     "{} Velra disabled. Claude Code is otherwise untouched.",
@@ -585,6 +887,9 @@ fn cmd_disable(purge: bool, yes: bool, dry_run: bool) -> i32 {
                 }
             } else {
                 println!("{} Velra was not enabled; nothing to remove.", ok_mark());
+            }
+            for line in &removed {
+                println!("  Removed {line}");
             }
             if purge {
                 if !yes && !confirm(&format!("Delete {} (backups are kept)?", home.display())) {
@@ -791,6 +1096,7 @@ fn cmd_status(json: bool) -> i32 {
                 "attach_count": l.attach_count,
                 "meaning": velra_core::continuation::meaning(&l.state),
             })),
+            "features": Options::load(&home).map(|o| Feature::ALL.iter().map(|f| (f.name(), o.on(*f, &workspace_id))).collect::<std::collections::BTreeMap<_, _>>()),
             "database_error": database_error,
             "workspace_root": workspace_root,
             "staged": staged,
@@ -839,6 +1145,25 @@ fn cmd_status(json: bool) -> i32 {
         );
     } else {
         println!("  Last event:  none yet");
+    }
+    match Options::load(&home) {
+        Some(o) => {
+            let off: Vec<&str> = Feature::ALL
+                .iter()
+                .filter(|f| !o.on(**f, &workspace_id))
+                .map(|f| f.name())
+                .collect();
+            if off.is_empty() {
+                println!("  Features:    all on (`velra set` lists them)");
+            } else {
+                println!("  Features:    off here: {}", off.join(", "));
+            }
+        }
+        None if enabled => println!(
+            "{} Features:    /pickup and the evidence line are not set up; run `velra enable`",
+            warn_mark()
+        ),
+        None => {}
     }
     if live.is_empty() {
         println!("  Continuations: none live");
@@ -1414,6 +1739,24 @@ fn cmd_doctor(json: bool) -> i32 {
             "missing hook registrations: {}",
             missing.join(", ")
         )));
+    }
+
+    if !installed.handlers.is_empty() {
+        let skill = settings::settings_path().map(|p| setup::skill_path(&p));
+        match skill {
+            Some(p) if setup::is_our_skill(&p) => {
+                checks.push(Check::Ok(format!("/pickup: {}", p.display())))
+            }
+            _ => checks.push(Check::Warn(
+                "/pickup is not installed — run `velra enable`; `velra pickup` does the same"
+                    .into(),
+            )),
+        }
+        if Options::load(&home).is_none() {
+            checks.push(Check::Warn(
+                "options.json is missing or unreadable, so the evidence line, state file, held message and co-author checks are off — run `velra enable`".into(),
+            ));
+        }
     }
 
     if installed

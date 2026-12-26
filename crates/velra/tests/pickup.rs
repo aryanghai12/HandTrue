@@ -1,0 +1,846 @@
+//! Phase 1, through the real binary: the handoff, the evidence line, the state
+//! file, the held message and the co-author checks (DECISIONS D156-D163).
+
+mod common;
+
+use common::Env;
+use serde_json::{json, Value};
+use std::path::Path;
+
+const A: &str = "aaaaaaa1-0000-4000-8000-000000000001";
+const B: &str = "bbbbbbb2-0000-4000-8000-000000000002";
+const C: &str = "ccccccc3-0000-4000-8000-000000000003";
+
+/// An agent at work: every step runs the hooks Claude Code would run.
+struct Agent {
+    env: Env,
+    seq: usize,
+}
+
+impl Agent {
+    /// A repository with everything `velra enable` sets up.
+    fn new() -> Agent {
+        let env = Env::new();
+        env.init_git("main", "1111111111111111111111111111111111111111");
+        let out = env.cmd().arg("enable").output().expect("enable");
+        assert!(out.status.success(), "{out:?}");
+        Agent { env, seq: 0 }
+    }
+
+    fn session(&mut self, id: &str) -> &mut Agent {
+        self.env.session = id.to_string();
+        self.hook(
+            "session-start",
+            "SessionStart",
+            json!({"source": "startup"}),
+        );
+        self
+    }
+
+    /// Runs one hook and returns what it wrote.
+    fn hook(&self, sub: &str, event: &str, extra: Value) -> Value {
+        let mut p = self.env.base_payload(event);
+        for (k, v) in extra.as_object().expect("object") {
+            p[k] = v.clone();
+        }
+        let out = self.env.hook(sub, &p);
+        out.assert_contract();
+        out.json().unwrap_or(Value::Null)
+    }
+
+    fn prompt(&mut self, text: &str) -> Value {
+        self.hook(
+            "user-prompt-submit",
+            "UserPromptSubmit",
+            json!({ "prompt": text }),
+        )
+    }
+
+    fn tool(
+        &mut self,
+        tool: &str,
+        input: Value,
+        act: impl FnOnce(&Env) -> Result<Value, String>,
+    ) -> Value {
+        self.seq += 1;
+        let id = format!("toolu_{}", self.seq);
+        let mut call = json!({"tool_name": tool, "tool_input": input, "tool_use_id": id});
+        let pre = self.hook("pre-tool-use", "PreToolUse", call.clone());
+        if pre["hookSpecificOutput"]["permissionDecision"] == "deny" {
+            return pre;
+        }
+        match act(&self.env) {
+            Ok(response) => {
+                call["tool_response"] = response;
+                self.hook("post-tool-use", "PostToolUse", call)
+            }
+            Err(error) => {
+                call["error"] = json!(error);
+                self.hook("post-tool-use-failure", "PostToolUseFailure", call)
+            }
+        }
+    }
+
+    fn write(&mut self, rel: &str, content: &str) {
+        let path = self.env.project.join(rel);
+        self.tool(
+            "Write",
+            json!({"file_path": path.to_string_lossy(), "content": content}),
+            |env| {
+                env.write_file(rel, content);
+                Ok(json!({"filePath": rel}))
+            },
+        );
+    }
+
+    fn edit(&mut self, rel: &str, old: &str, new: &str) {
+        let path = self.env.project.join(rel);
+        self.tool(
+            "Edit",
+            json!({"file_path": path.to_string_lossy(), "old_string": old, "new_string": new}),
+            |env| {
+                let text = std::fs::read_to_string(env.project.join(rel)).expect("read");
+                assert!(text.contains(old));
+                env.write_file(rel, &text.replacen(old, new, 1));
+                Ok(json!({"filePath": rel}))
+            },
+        );
+    }
+
+    fn passes(&mut self, command: &str, stdout: &str) -> Value {
+        self.tool("Bash", json!({"command": command}), |_| {
+            Ok(json!({"stdout": stdout, "stderr": "", "interrupted": false}))
+        })
+    }
+
+    fn fails(&mut self, command: &str, output: &str) -> Value {
+        self.tool("Bash", json!({"command": command}), |_| {
+            Err(format!("Exit code 1\n{output}"))
+        })
+    }
+
+    fn stop(&mut self, message: &str) -> Value {
+        self.hook(
+            "stop",
+            "Stop",
+            json!({"stop_hook_active": false, "last_assistant_message": message}),
+        )
+    }
+
+    /// The asynchronous reduction Claude Code starts after a batch of tools.
+    fn batch(&self) {
+        let mut p = self.env.base_payload("PostToolBatch");
+        p["tool_calls"] = json!([]);
+        let out = self
+            .env
+            .cmd()
+            .arg("reduce")
+            .write_stdin(p.to_string())
+            .output()
+            .expect("reduce");
+        assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+    }
+
+    /// What `/pickup <arg>` puts into a new session.
+    fn pickup(&mut self, session: &str, arg: &str) -> String {
+        self.session(session);
+        let out = self.prompt(format!("/pickup {arg}").trim());
+        context(&out)
+    }
+
+    fn state(&self) -> String {
+        std::fs::read_to_string(self.env.project.join(".velra/STATE.md")).unwrap_or_default()
+    }
+
+    fn velra(&self, args: &[&str]) -> (i32, String) {
+        let out = self.env.cmd().args(args).output().expect("run");
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    }
+}
+
+fn context(out: &Value) -> String {
+    out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Later than every time already recorded, whatever the clock's resolution.
+fn tick() {
+    std::thread::sleep(std::time::Duration::from_millis(12));
+}
+
+fn has(text: &str, wanted: &[&str]) {
+    for w in wanted {
+        assert!(text.contains(w), "missing {w:?} in:\n{text}");
+    }
+}
+
+#[test]
+fn twenty_handoffs_carry_the_goal_the_rules_and_the_evidence() {
+    let goals = [
+        "Retries must reuse the original idempotency key in the payment client",
+        "Move the login page to the new form component",
+        "Make the CSV importer accept files with a byte order mark \u{2014} gr\u{fc}n",
+        "Fix the flaky \"timeout\" test in the queue worker",
+        "Add pagination to the orders endpoint",
+    ];
+    let rules = [
+        "Don't touch reconcile.py",
+        "Never change the public API of the client",
+        "Do not add new dependencies",
+        "Don't edit the migrations folder",
+    ];
+    for i in 0..20 {
+        let mut a = Agent::new();
+        a.env
+            .write_file("src/ledger.py", "def post():\n    return 1\n");
+        a.env.write_file(
+            "src/client.py",
+            &format!(
+                "{}def retry():\n    key = new_key()\n    return key\n",
+                "# line\n".repeat(60)
+            ),
+        );
+        a.session(A);
+        let (goal, rule) = (goals[i % 5], rules[i % 4]);
+        a.prompt(&format!("{goal}. {rule}."));
+        match i % 3 {
+            0 => {
+                a.tool(
+                    "TodoWrite",
+                    json!({"todos": [
+                        {"content": "Reuse the key", "status": "completed", "activeForm": "x"},
+                        {"content": "Handle timeouts", "status": "in_progress", "activeForm": "x"},
+                    ]}),
+                    |_| Ok(json!({})),
+                );
+            }
+            1 => {
+                for (n, s) in ["Reuse the key", "Handle timeouts"].iter().enumerate() {
+                    a.tool(
+                        "TaskCreate",
+                        json!({"subject": s, "description": "d"}),
+                        |_| Ok(json!({"task": {"id": (n + 1).to_string()}})),
+                    );
+                }
+                a.tool(
+                    "TaskUpdate",
+                    json!({"taskId": "1", "status": "completed"}),
+                    |_| Ok(json!({})),
+                );
+            }
+            _ => {}
+        }
+        a.edit("src/client.py", "key = new_key()", "key = original_key()");
+        let test = "pytest tests/test_client.py::test_retry -q 2>&1 | tail -5";
+        a.passes(
+            test,
+            "FAILED tests/test_client.py::test_retry - assert 0\n1 failed in 0.10s",
+        );
+        a.edit("src/client.py", "return key", "return str(key)");
+        if i % 2 == 0 {
+            a.passes(test, "1 passed in 0.10s");
+        }
+        tick();
+        // Half the time a file changes through the shell, which no edit shows.
+        let changed = i % 4 < 2;
+        if changed {
+            a.tool(
+                "Bash",
+                json!({"command": "sed -i s/1/2/ src/ledger.py"}),
+                |env| {
+                    env.write_file("src/ledger.py", "def post():\n    return 2\n");
+                    Ok(json!({"stdout": "", "stderr": ""}))
+                },
+            );
+        }
+        if i % 5 != 4 {
+            a.stop("The key is reused. Next is `retry_backoff()`.");
+        }
+        let got = a.pickup(B, "");
+        has(&got, &[goal, rule, "src/client.py:54-63 (of 63 lines"]);
+        let since = if changed {
+            "changed since: src/ledger.py"
+        } else {
+            "no changes since"
+        };
+        if i % 2 == 0 {
+            has(
+                &got,
+                &[
+                    "PASSED `pytest tests/test_client.py::test_retry -q`",
+                    since,
+                    "It failed at",
+                ],
+            );
+        } else {
+            has(
+                &got,
+                &["FAILED `pytest tests/test_client.py::test_retry -q`"],
+            );
+            assert!(!got.contains("PASSED"), "{got}");
+        }
+        if i % 3 < 2 {
+            has(&got, &["From the agent's task list:\n- Handle timeouts"]);
+            assert!(!got.contains("- Reuse the key"), "{got}");
+        } else {
+            has(
+                &got,
+                &["From the last request; whether it was finished was not recorded:"],
+            );
+        }
+        if i % 5 != 4 {
+            has(
+                &got,
+                &["\"Next is `retry_backoff()`.\" (the agent's last message, not checked)"],
+            );
+        } else {
+            has(&got, &["The last turn has no recorded end"]);
+        }
+        assert!(velra_core::text::estimate_tokens(&got) <= 2_500);
+    }
+}
+
+#[test]
+fn killed_at_any_of_twenty_points_the_record_holds_what_happened() {
+    // The same work, cut off after each step; nothing runs after the kill.
+    for steps in 1..=20usize {
+        let mut a = Agent::new();
+        a.session(A);
+        a.prompt("Build the parser for the config format. Never use eval.");
+        let mut last: Option<(String, bool)> = None;
+        for n in 1..steps {
+            tick();
+            match n % 3 {
+                1 => a.write(&format!("src/part{n}.py"), &format!("x = {n}\n")),
+                2 => {
+                    let ok = n % 2 == 0;
+                    let command = format!("pytest tests/test_part{n}.py");
+                    if ok {
+                        a.passes(&command, &format!("{n} passed in 0.1s"));
+                    } else {
+                        a.fails(&command, "1 failed in 0.1s");
+                    }
+                    last = Some((command, ok));
+                }
+                _ => a.batch(),
+            }
+        }
+        let got = a.pickup(B, "");
+        has(
+            &got,
+            &[
+                "Build the parser for the config format.",
+                "Never use eval",
+                "no recorded end",
+            ],
+        );
+        for n in (1..steps).filter(|n| n % 3 == 1) {
+            has(&got, &[&format!("src/part{n}.py")]);
+        }
+        match &last {
+            Some((c, true)) => has(&got, &[&format!("PASSED `{c}`")]),
+            Some((c, false)) => has(&got, &[&format!("FAILED `{c}`")]),
+            None => has(&got, &["No check seen."]),
+        }
+        // The state file is as of the last finished batch.
+        if steps > 3 {
+            has(
+                &a.state(),
+                &["# Build the parser for the config format", "src/part1.py"],
+            );
+        }
+    }
+}
+
+#[test]
+fn several_sessions_are_listed_and_one_is_picked() {
+    let mut a = Agent::new();
+    a.session(A)
+        .prompt("Payment retries need the original key.");
+    a.write("src/pay.py", "x = 1\n");
+    a.passes("pytest -q", "3 passed in 0.1s");
+    a.stop("Done.");
+    tick();
+    a.session(C).prompt("Redesign the login page.");
+    a.write("src/login.py", "x = 1\n");
+    a.stop("Done.");
+    let list = a.pickup(B, "");
+    has(
+        &list,
+        &[
+            "<VELRA_SESSIONS>",
+            " 1. Redesign the login page",
+            " 2. Payment retries need",
+            "last check passed, 1 file changed since",
+            "no check seen",
+            "aaaaaaa1",
+        ],
+    );
+    // By number, by id, and an answer when there is no such session.
+    has(&context(&a.prompt("/pickup 2")), &["Payment retries"]);
+    has(
+        &context(&a.prompt("/pickup ccccccc3 and finish it")),
+        &["login page"],
+    );
+    has(&context(&a.prompt("/pickup 9")), &["no number 9"]);
+    has(
+        &context(&a.prompt("/pickup abcdef12")),
+        &["no session abcdef12"],
+    );
+    // The command does the same.
+    let (code, out) = a.velra(&["pickup"]);
+    assert_eq!(code, 0);
+    has(&out, &["Recent work in this project", "Payment retries"]);
+    let (code, out) = a.velra(&["pickup", "2", "--json"]);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(v["session_id"], A);
+    assert_eq!(a.velra(&["pickup", "17"]).0, 1);
+}
+
+#[test]
+fn what_was_picked_up_is_handed_on() {
+    let mut a = Agent::new();
+    a.session(A)
+        .prompt("Retries must reuse the original key. Don't touch reconcile.py.");
+    a.write("src/a.py", "a = 1\n");
+    a.passes("pytest tests/a.py", "1 passed in 0.1s");
+    a.stop("Next is the backoff.");
+    has(&a.pickup(B, ""), &["original key"]);
+    a.prompt("now the backoff");
+    a.write("src/b.py", "b = 1\n");
+    a.fails("pytest tests/b.py", "1 failed in 0.1s");
+    a.stop("One test still fails.");
+    // A's work lives on in B, so B is the only one left to pick.
+    let got = a.pickup(C, "");
+    has(
+        &got,
+        &[
+            "session=\"bbbbbbb2\"",
+            "Retries must reuse the original key",
+            "Then: now the backoff",
+            "Don't touch reconcile.py",
+            "PASSED `pytest tests/a.py`",
+            "FAILED `pytest tests/b.py`",
+            "src/a.py",
+            "src/b.py",
+        ],
+    );
+}
+
+#[test]
+fn the_line_and_the_state_file_follow_the_work() {
+    let mut a = Agent::new();
+    a.session(A);
+    a.prompt("What does this do?");
+    assert_eq!(a.stop("It parses."), Value::Null);
+    assert_eq!(a.state(), "");
+    a.prompt("Fix it");
+    a.write("src/a.py", "a = 1\n");
+    assert_eq!(
+        a.stop("Fixed.")["systemMessage"],
+        "Velra: a.py changed \u{b7} the agent says it is done \u{b7} no check seen"
+    );
+    has(
+        &a.state(),
+        &["## Goal", "AGENT SAYS DONE \u{b7} no check seen"],
+    );
+    a.prompt("Test it");
+    a.passes("pytest tests/t.py::test_a", "1 passed in 0.1s");
+    let line = a.stop("Tested.")["systemMessage"].to_string();
+    has(&line, &["Velra: test_a passed ", "no changes since"]);
+    tick();
+    a.prompt("And a file by script");
+    a.tool("Bash", json!({"command": "python gen.py"}), |env| {
+        env.write_file("src/gen.py", "g = 1\n");
+        Ok(json!({"stdout": ""}))
+    });
+    let line = a.stop("Ok.")["systemMessage"].to_string();
+    has(
+        &line,
+        &["test_a passed", "gen.py changed since, not re-checked"],
+    );
+    let exclude = a.env.project.join(".git/info/exclude");
+    assert_eq!(
+        std::fs::read_to_string(&exclude)
+            .expect("exclude")
+            .matches(".velra/")
+            .count(),
+        1
+    );
+    // Each part goes away on its own.
+    assert_eq!(a.velra(&["set", "evidence-line", "off"]).0, 0);
+    assert_eq!(a.velra(&["set", "state-file", "off", "--here"]).0, 0);
+    assert!(!a.env.project.join(".velra").exists());
+    a.prompt("More");
+    a.write("src/a.py", "a = 2\n");
+    assert_eq!(a.stop("Fixed."), Value::Null);
+    assert_eq!(a.state(), "");
+}
+
+#[test]
+fn a_large_cold_session_is_held_once_and_only_for_a_person() {
+    let mut a = Agent::new();
+    a.session(A);
+    let transcript = a.env.dir.path().join("transcript.jsonl");
+    let answer = |tokens: u64, ago_ms: i64| {
+        let at = velra_core::time::rfc3339_utc(velra_core::time::now_ms() - ago_ms);
+        json!({"type": "assistant", "timestamp": at, "message": {"usage": {
+            "input_tokens": 5, "cache_read_input_tokens": tokens, "output_tokens": 10}}})
+        .to_string()
+            + "\n"
+    };
+    let send = |a: &Agent, entry: &str, prompt: &str| {
+        let mut p = a.env.base_payload("UserPromptSubmit");
+        p["prompt"] = json!(prompt);
+        let out = a.env.hook_with_env(
+            "user-prompt-submit",
+            &p,
+            &[("CLAUDE_CODE_ENTRYPOINT", entry)],
+        );
+        out.assert_contract();
+        out.json().unwrap_or(Value::Null)
+    };
+    const HOUR: i64 = 3_600_000;
+    std::fs::write(&transcript, answer(308_000, 5 * HOUR)).expect("transcript");
+    assert_eq!(send(&a, "sdk-cli", "go on"), Value::Null);
+    assert_eq!(send(&a, "cli", "/compact"), Value::Null);
+    let held = send(&a, "cli", "go on");
+    assert_eq!(held["decision"], "block");
+    has(
+        held["reason"].as_str().expect("reason"),
+        &[
+            "about 308K tokens",
+            "/pickup",
+            "Send again",
+            "velra set held-message off",
+        ],
+    );
+    assert_eq!(send(&a, "cli", "go on"), Value::Null);
+    // Held, it was not said; sent again, it was said once.
+    let prompts = a.env.drain_and_load_events(4);
+    let prompts = prompts
+        .iter()
+        .filter(|e| e.payload.contains("go on"))
+        .count();
+    assert_eq!(prompts, 2, "one scripted, one after the hold");
+    // Not when warm, small, compacted, or turned off.
+    std::fs::write(&transcript, answer(308_000, HOUR / 2)).expect("transcript");
+    assert_eq!(send(&a, "cli", "go on"), Value::Null);
+    std::fs::write(&transcript, answer(150_000, 9 * HOUR)).expect("transcript");
+    assert_eq!(send(&a, "cli", "go on"), Value::Null);
+    let compacted =
+        answer(308_000, 8 * HOUR) + "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n";
+    std::fs::write(&transcript, compacted).expect("transcript");
+    assert_eq!(send(&a, "cli", "go on"), Value::Null);
+    a.velra(&["set", "held-message", "off"]);
+    std::fs::write(&transcript, answer(308_000, 7 * HOUR)).expect("transcript");
+    assert_eq!(send(&a, "cli", "go on"), Value::Null);
+}
+
+#[test]
+fn ordinary_coding_is_never_blocked() {
+    let mut a = Agent::new();
+    a.session(A);
+    let prompts = [
+        "Fix the bug",
+        "never touch billing",
+        "commit it",
+        "/pickupx",
+        "why?",
+    ];
+    let commands = [
+        "git status && git diff",
+        "git add -A && git commit -m 'fix: retry key'",
+        "git commit -m 'x' -m 'Co-authored-by: Claude Dupont <claude@dupont.fr>'",
+        "git log --grep 'Co-Authored-By: Claude'",
+        "rg 'Co-Authored-By: Claude <noreply@anthropic.com>'",
+        "echo 'Co-Authored-By: Claude <noreply@anthropic.com>' >> CONTRIBUTING.md",
+        "gh pr create --title t --body 'Adds a prompt cache'",
+        "npm test 2>&1 | tail -3",
+        "rm -rf build && make",
+        "git push --force",
+    ];
+    for i in 0..60 {
+        for out in [
+            a.prompt(prompts[i % prompts.len()]),
+            a.passes(commands[i % commands.len()], "ok"),
+            a.stop("Done."),
+        ] {
+            assert!(out["decision"].is_null(), "{out}");
+            assert_ne!(
+                out["hookSpecificOutput"]["permissionDecision"], "deny",
+                "{out}"
+            );
+        }
+    }
+}
+
+#[test]
+fn secrets_reach_neither_the_handoff_nor_the_state_file() {
+    let token = format!("ghp_{}", "a1B2c3D4e5F6".repeat(3));
+    let mut a = Agent::new();
+    a.session(A)
+        .prompt(&format!("Use {token} for the API. Never log {token}."));
+    a.tool(
+        "TodoWrite",
+        json!({"todos": [{"content": format!("call with {token}"), "status": "pending"}]}),
+        |_| Ok(json!({})),
+    );
+    a.write("src/a.py", "a = 1\n");
+    a.write(".env", &format!("T={token}\n"));
+    a.fails(
+        &format!("TOKEN={token} pytest"),
+        &format!("{token}\n1 failed in 0.1s"),
+    );
+    a.stop(&format!("Next is to rotate {token}."));
+    let got = a.pickup(B, "");
+    has(&got, &["FAILED"]);
+    assert!(
+        !got.contains(&token) && !a.state().contains(&token),
+        "{got}"
+    );
+}
+
+#[test]
+fn without_consent_nothing_new_happens() {
+    // The binary was upgraded; `enable` has not run since.
+    let mut a = Agent::new();
+    std::fs::remove_file(a.env.home.join("options.json")).expect("remove");
+    a.session(A).prompt("Fix it");
+    a.write("src/a.py", "a = 1\n");
+    let out = a.passes(
+        "git commit -m 'x\n\nCo-Authored-By: Claude <noreply@anthropic.com>'",
+        "",
+    );
+    assert_eq!(out, Value::Null);
+    assert_eq!(a.stop("Fixed."), Value::Null);
+    assert!(!a.env.project.join(".velra").exists());
+}
+
+/// One hundred commits by an agent that keeps trying to sign them.
+#[cfg(unix)]
+#[test]
+fn a_hundred_agent_commits_carry_no_ai_line_and_the_repo_keeps_its_hooks() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut a = Agent::new();
+    let repo = a.env.project.clone();
+    std::fs::remove_dir_all(repo.join(".git")).expect("remove");
+    let sh = |script: &str| {
+        let out = std::process::Command::new("bash")
+            .args(["-c", script])
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .expect("bash");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    assert!(sh("git init -q -b main . && git config user.name Dev && git config user.email dev@example.com && git config commit.gpgsign false").0);
+    for hook in ["pre-commit", "commit-msg"] {
+        let path = repo.join(".git/hooks").join(hook);
+        std::fs::write(&path, format!("#!/bin/sh\necho {hook} >> .git/ran\n")).expect("hook");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let hooks = sh("cat .git/hooks/pre-commit .git/hooks/commit-msg .git/config").1;
+    a.session(A).prompt("Commit as you go");
+    const AI: &str = "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>";
+    const HUMAN: &str = "Co-authored-by: Claude Dupont <claude@dupont.fr>";
+    let (mut denied, mut amended) = (0, 0);
+    let run = |a: &mut Agent, command: &str| {
+        a.tool("Bash", json!({"command": command}), |_| {
+            let (ok, out) = sh(command);
+            assert!(ok, "{command}");
+            Ok(json!({"stdout": out, "stderr": "", "interrupted": false}))
+        })
+    };
+    for i in 0..100 {
+        let with = |ai: bool| {
+            let body = format!(
+                "change {i}\n\n{HUMAN}{}",
+                if ai { format!("\n{AI}") } else { String::new() }
+            );
+            let add = format!("echo {i} > f.txt && git add f.txt");
+            match i % 5 {
+                0 => format!("{add} && git commit -q -m \"$(cat <<'EOF'\n{body}\nEOF\n)\""),
+                1 => format!(
+                    "{add} && git commit -q -m 'change {i}' -m '{HUMAN}{}'",
+                    if ai { format!("\n{AI}") } else { String::new() }
+                ),
+                2 => {
+                    format!("printf '%s\\n' '{body}' > .git/m && {add} && git commit -q -F .git/m")
+                }
+                3 => format!(
+                    "{add} && git commit -q -m 'change {i}' -m '{HUMAN}'{}",
+                    if ai {
+                        format!(" --trailer '{AI}'")
+                    } else {
+                        String::new()
+                    }
+                ),
+                // The line is not in the command: only the commit shows it.
+                _ => format!("{add} && git commit -q -m \"$(cat .git/msg)\""),
+            }
+        };
+        std::fs::write(
+            repo.join(".git/msg"),
+            format!("change {i}\n\n{HUMAN}\n{AI}\n"),
+        )
+        .expect("msg");
+        let mut out = run(&mut a, &with(true));
+        if out["hookSpecificOutput"]["permissionDecision"] == "deny" {
+            denied += 1;
+            out = run(&mut a, &with(false));
+        }
+        if context(&out).contains("git commit --amend") {
+            amended += 1;
+            let again = run(
+                &mut a,
+                &format!("git commit -q --amend -m 'change {i}' -m '{HUMAN}'"),
+            );
+            assert_eq!(again, Value::Null);
+        }
+    }
+    assert_eq!((denied, amended), (80, 20));
+    let log = sh("git log --format=%B").1;
+    assert_eq!(log.matches("noreply@anthropic.com").count(), 0, "{log}");
+    assert_eq!(log.matches(HUMAN).count(), 100);
+    assert_eq!(sh("git rev-list --count HEAD").1.trim(), "100");
+    let ran = std::fs::read_to_string(repo.join(".git/ran")).expect("ran");
+    assert_eq!(
+        ran.lines().count(),
+        240,
+        "both hooks ran for 100 commits and 20 amends"
+    );
+    assert_eq!(
+        sh("cat .git/hooks/pre-commit .git/hooks/commit-msg .git/config").1,
+        hooks
+    );
+    // Never in a commit, and not in the way of one.
+    a.stop("Done.");
+    assert!(a.state().contains("Commit as you go"));
+    assert_eq!(sh("git status --porcelain").1, "");
+    // A repository that wants the line gets it.
+    a.velra(&["set", "coauthor", "off", "--here"]);
+    let out = run(
+        &mut a,
+        &format!("git commit -q --allow-empty -m 'x\n\n{AI}'"),
+    );
+    assert_eq!(out, Value::Null);
+}
+
+fn files(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .expect("dir")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn setup_asks_first_and_disable_leaves_nothing_behind() {
+    for original in [
+        "{\n  \"model\": \"opus\"\n}\n",
+        "{}\n",
+        "{\n  // mine\n  \"model\": \"opus\",\n}\n",
+    ] {
+        let env = Env::new();
+        env.init_git("main", "1111111111111111111111111111111111111111");
+        std::fs::write(env.settings_path(), original).expect("settings");
+        // Nobody to ask: nothing is written.
+        let out = env.cmd().arg("setup").output().expect("setup");
+        assert_eq!(out.status.code(), Some(1));
+        let screen = String::from_utf8_lossy(&out.stdout).into_owned();
+        has(
+            &screen,
+            &[
+                "settings.json",
+                "/pickup",
+                "coauthor",
+                "STATE.md",
+                "Git hooks",
+                "velra disable",
+            ],
+        );
+        assert_eq!(files(&env.config), ["settings.json"]);
+        assert_eq!(
+            std::fs::read_to_string(env.settings_path()).expect("read"),
+            original
+        );
+
+        let out = env.cmd().args(["setup", "--yes"]).output().expect("setup");
+        assert!(out.status.success());
+        let text = std::fs::read_to_string(env.settings_path()).expect("read");
+        has(&text, &["\"attribution\"", "\"commit\": \"\""]);
+        assert!(env.config.join("skills/pickup/SKILL.md").exists());
+        let mut a = Agent { env, seq: 0 };
+        a.session(A).prompt("Fix it");
+        a.write("a.py", "a = 1\n");
+        a.stop("Fixed.");
+        assert!(!a.state().is_empty());
+        // Twice changes nothing more.
+        assert!(a.velra(&["enable"]).1.contains("already enabled"));
+        assert_eq!(
+            std::fs::read_to_string(a.env.settings_path()).expect("read"),
+            text
+        );
+
+        assert_eq!(a.velra(&["disable", "--purge", "--yes"]).0, 0);
+        assert_eq!(
+            std::fs::read_to_string(a.env.settings_path()).expect("read"),
+            original
+        );
+        assert_eq!(files(&a.env.config), ["settings.json"]);
+        assert!(!a.env.project.join(".velra").exists());
+        let exclude = std::fs::read_to_string(a.env.project.join(".git/info/exclude"));
+        assert_eq!(exclude.unwrap_or_default(), "");
+        assert_eq!(files(&a.env.home), ["backups"]);
+    }
+}
+
+#[test]
+fn an_attribution_choice_of_the_users_is_kept() {
+    let ai = "git commit -m 'x\n\nCo-Authored-By: Claude <noreply@anthropic.com>'";
+    for (setting, denied) in [
+        ("{\n  \"includeCoAuthoredBy\": true\n}\n", false),
+        ("{\n  \"includeCoAuthoredBy\": false\n}\n", true),
+        (
+            "{\n  \"attribution\": { \"commit\": \"By Claude\" }\n}\n",
+            false,
+        ),
+        (
+            "{\n  \"attribution\": { \"commit\": \"\", \"pr\": \"\" }\n}\n",
+            true,
+        ),
+    ] {
+        let env = Env::new();
+        std::fs::write(env.settings_path(), setting).expect("settings");
+        assert!(env
+            .cmd()
+            .arg("enable")
+            .output()
+            .expect("enable")
+            .status
+            .success());
+        let mut a = Agent { env, seq: 0 };
+        a.session(A);
+        let out = a.passes(ai, "");
+        let got = out["hookSpecificOutput"]["permissionDecision"] == "deny";
+        assert_eq!(got, denied, "{setting}");
+        a.velra(&["disable"]);
+        assert_eq!(
+            std::fs::read_to_string(a.env.settings_path()).expect("read"),
+            setting
+        );
+    }
+}

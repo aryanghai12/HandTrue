@@ -10,6 +10,7 @@ is kept unchanged for provenance and does **not** describe current behaviour.
 
 | Page | For |
 |---|---|
+| [PICKUP.md](PICKUP.md) | `/pickup`, the evidence line, the state file, the held message, co-author protection |
 | [INSTALL.md](INSTALL.md) | requirements, every install method, build from source, verify, upgrade, uninstall |
 | [RESTORE.md](RESTORE.md) | `velra restore` end to end: workspaces, sessions, staging, delivery, stale state, one-shot behaviour |
 | [CLI.md](CLI.md) | every command, flag, output and exit code |
@@ -34,7 +35,7 @@ is kept unchanged for provenance and does **not** describe current behaviour.
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | ground rules and the pull-request checklist |
 | [RELEASING.md](RELEASING.md) | maintainer release runbook and published status |
 | [E2E_CHECKLIST.md](E2E_CHECKLIST.md) | the manual pre-release pass against a real Claude Code |
-| [../DECISIONS.md](../DECISIONS.md) | every design decision and deviation, D1–D150 (append-only) |
+| [../DECISIONS.md](../DECISIONS.md) | every design decision and deviation, D1–D163 (append-only) |
 | [../CHANGELOG.md](../CHANGELOG.md) | release notes |
 | [../bench/README.md](../bench/README.md) | the benchmark harness |
 

@@ -864,6 +864,12 @@ fn join_word(base: &str, p: &str) -> String {
     }
 }
 
+/// The script inside a `bash -c "…"`, `cmd /c …` or `powershell -Command …`
+/// command, with its dialect.
+pub fn nested(words: &[String]) -> Option<(String, Dialect)> {
+    nested_script(&exe_basename(words.first()?), words)
+}
+
 /// The script a shell wrapper runs, with its dialect: `bash -c "<script>"`
 /// (also `sh`, `zsh`, `dash`, and combined flags like `-lc`), `cmd /c <…>`,
 /// `powershell -Command <…>` / `pwsh -c <…>`.

@@ -115,5 +115,9 @@ expression: text
         ]
       }
     ]
+  },
+  "attribution": {
+    "commit": "",
+    "pr": ""
   }
 }

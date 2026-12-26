@@ -6,6 +6,38 @@ All notable changes to Velra are documented here. The format follows
 
 ## [Unreleased]
 
+Run `velra enable` once after upgrading. Until then the parts below stay off.
+
+### Added
+
+- **`/pickup`: continue earlier work with evidence.** A new session receives
+  the goal, your rules, what was checked and what changed since, what is open
+  and where that came from, what was tried and reverted, and the lines to open
+  first, in at most 2,500 estimated tokens. `velra pickup` prints the same.
+  (D156, D157, D158)
+- **A line after each coding turn** that says what was checked and what
+  changed since. It is shown to you and not sent to the model.
+- **`.velra/STATE.md`**, the same record for you to read, excluded from Git on
+  your machine only. (D159)
+- **No AI co-author lines in the agent's commits and pull requests**, without
+  Git hooks. People are never removed. (D160)
+- **A held message**: the first message into a session of more than 200,000
+  tokens after more than an hour is held once, with the option of a fresh
+  session. (D161)
+- `velra setup`, which `npx velra` now runs: lists every change and asks once.
+- `velra set <name> on|off [--here]` turns each part on or off, everywhere or
+  in one project. (D163)
+
+### Changed
+
+- Velra now writes inside a repository: the state file, and one line in
+  `.git/info/exclude`. (D159)
+- Velra can stop two things: a commit or pull request that carries an AI
+  co-author line, and the held message. Both can be turned off. (D162)
+- `velra enable` also installs the `/pickup` skill and adds an empty
+  `attribution` setting when yours says nothing about it. `velra disable`
+  removes both.
+
 ### Fixed
 
 - **A test run is recorded as passed only when that was seen.** `pytest |
@@ -31,6 +63,10 @@ All notable changes to Velra are documented here. The format follows
   `manage.py test`, `xvfb-run` and `just test` are recognised as test runs.
 - `install.sh` falls back to `.bash_profile` when there is no `.bashrc`, and
   says so when it could not add Velra to `PATH`. It used to say nothing.
+- `bench/tests` no longer fails on a clean clone, where the raw captures of the
+  benchmark are not present.
+- `scripts/smoke.py` and three development scripts find the binary on Linux and
+  macOS; they looked for `velra.exe`.
 - The npm launcher refuses a download redirected from https to http.
 - `velra doctor` no longer warns about a network filesystem because the path
   merely begins like a network mount (`/mnt/nfs2` beside `/mnt/nfs`).

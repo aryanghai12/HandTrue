@@ -389,13 +389,27 @@ struct OpenFailureRow {
 /// focused run failed. A failure that names no test, or a run whose runner is
 /// not recognised, is only ever closed by a pass of its own signature.
 fn closed_by_covering_pass(f: &OpenFailureRow, passes: &[(i64, String, i64)]) -> bool {
-    if f.kind != CommandKind::Test.as_str() {
-        return false;
-    }
-    let Some(run) = testids::test_run(&f.command) else {
+    f.kind == CommandKind::Test.as_str()
+        && passed_since(
+            &f.command,
+            f.excerpt.as_deref().unwrap_or(""),
+            (f.ts_ms, f.id),
+            passes,
+        )
+}
+
+/// Whether one of `passes` (`(id, command, ts_ms)`) that came after `failed`
+/// (`(ts_ms, id)`) ran every test the failing run named.
+pub(crate) fn passed_since(
+    command: &str,
+    excerpt: &str,
+    failed: (i64, i64),
+    passes: &[(i64, String, i64)],
+) -> bool {
+    let Some(run) = testids::test_run(command) else {
         return false;
     };
-    let lines: Vec<&str> = f.excerpt.as_deref().unwrap_or("").lines().collect();
+    let lines: Vec<&str> = excerpt.lines().collect();
     let ids: Vec<String> = testids::failing_tests(&lines)
         .into_iter()
         .map(|t| t.id)
@@ -405,7 +419,7 @@ fn closed_by_covering_pass(f: &OpenFailureRow, passes: &[(i64, String, i64)]) ->
     }
     passes
         .iter()
-        .filter(|(id, _, ts)| (*ts, *id) > (f.ts_ms, f.id))
+        .filter(|(id, _, ts)| (*ts, *id) > failed)
         .filter_map(|(_, command, _)| testids::test_run(command))
         .any(|pass| {
             ids.iter()
@@ -593,15 +607,24 @@ pub fn select_intents(rows: &[IntentRow]) -> Intents {
 }
 
 /// Builds the snapshot for `session_id`'s current epoch.
-// Row tuples are wide by nature here; naming each one would not make the
-// selection rules clearer.
-#[allow(clippy::type_complexity)]
 pub fn build(
     conn: &Connection,
     session_id: &str,
     meta: &SnapshotMeta,
 ) -> rusqlite::Result<Snapshot> {
-    let epoch = session_epoch(conn, session_id)?;
+    build_epoch(conn, session_id, session_epoch(conn, session_id)?, meta)
+}
+
+/// Builds the snapshot for one epoch of `session_id`.
+// Row tuples are wide by nature here; naming each one would not make the
+// selection rules clearer.
+#[allow(clippy::type_complexity)]
+pub fn build_epoch(
+    conn: &Connection,
+    session_id: &str,
+    epoch: i64,
+    meta: &SnapshotMeta,
+) -> rusqlite::Result<Snapshot> {
     let project_id = session_project(conn, session_id)?.unwrap_or_default();
     let root_path: Option<PathBuf> = project_root(conn, &project_id)?;
     let sid = session_id;
@@ -1000,7 +1023,11 @@ pub fn build(
 /// Whether the session's current epoch has anything worth checkpointing
 /// (§15.2 step 4): a ROOT, a stated constraint, a command, or an edit.
 pub fn has_state(conn: &Connection, session_id: &str) -> rusqlite::Result<bool> {
-    let epoch = session_epoch(conn, session_id)?;
+    epoch_has_state(conn, session_id, session_epoch(conn, session_id)?)
+}
+
+/// [`has_state`] for one epoch.
+pub fn epoch_has_state(conn: &Connection, session_id: &str, epoch: i64) -> rusqlite::Result<bool> {
     conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM intents WHERE session_id = ?1 AND epoch = ?2 AND level = 'ROOT' AND superseded_ms IS NULL) \
              OR EXISTS (SELECT 1 FROM constraints WHERE session_id = ?1 AND epoch = ?2 AND superseded_ms IS NULL) \

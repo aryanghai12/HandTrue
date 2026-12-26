@@ -7,13 +7,19 @@
 mod atomic;
 mod cli;
 mod compat;
+mod gitcmd;
+mod held;
 mod home;
 mod hook;
 mod inspect;
 mod log;
 mod normalize;
+mod options;
+mod pickup;
 mod restore;
 mod settings;
+mod setup;
+mod statefile;
 
 fn main() {
     let ts_ms = velra_core::time::now_ms();

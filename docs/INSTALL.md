@@ -117,7 +117,7 @@ velra enable
 or without a global install:
 
 ```bash
-npx velra enable
+npx velra enable      # `npx velra` alone shows every change first and asks (after 0.1.2)
 ```
 
 The npm package is a launcher with zero dependencies and no postinstall

@@ -32,7 +32,7 @@ database. To throw away a staged capsule, use `velra restore --clear`.
 | Symptom | Likely cause | Diagnose | Expected | Fix |
 |---|---|---|---|---|
 | `velra: command not found` / `'velra' is not recognized` | install directory not on `PATH` yet, or the terminal predates the install | `ls ~/.velra/bin` (Windows: `dir $env:USERPROFILE\.velra\bin`) | `velra` / `velra.exe` present | open a new terminal. On Windows the installer edits the **user** `PATH`; elsewhere check the `# added by velra` line in your rc file, or add `~/.velra/bin` yourself |
-| `error: unrecognized subcommand 'restore'` | Velra 0.1.1 or older | `velra --version` | `velra 0.1.2 (…)` or later | install 0.1.2 ([Install → Which version you get](INSTALL.md#which-version-you-get)); until it is published, build from source |
+| `error: unrecognized subcommand 'restore'` | Velra 0.1.1 or older | `velra --version` | `velra 0.1.2 (…)` or later | install 0.1.2 ([Install → Which version you get](INSTALL.md#which-version-you-get)) |
 | Hooks run an old or missing binary after an upgrade or move | the settings file holds the path `velra enable` was run with | `velra doctor` | `✓ binary: <path>` | run `velra enable` again with the binary you want to keep |
 | `✗ settings parse failed at line L, column C` | `~/.claude/settings.json` is not valid JSON/JSONC | `velra doctor` | `✓ settings parse: …` | fix the file (Claude Code will not read it either). Velra refuses to edit a file it cannot parse |
 | `Could not create …` / permission denied during `enable` or `restore` | `$VELRA_HOME` or the settings directory is not writable | `ls -ld ~/.velra ~/.claude` | owned by you, writable | fix ownership/permissions, or point `VELRA_HOME` at a writable directory |
