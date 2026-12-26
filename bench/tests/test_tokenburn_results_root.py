@@ -101,7 +101,9 @@ def test_a_fresh_root_receives_the_runs_output(runs):
 
 def test_the_frozen_tree_is_byte_identical_after_offline_runs(runs):
     assert runs.frozen_after == runs.frozen_before
-    assert len(runs.frozen_before) > 500
+    # The tree is really there. 386 of its files are in Git; the raw captures
+    # beside them are ignored, and exist only where the benchmark was run.
+    assert len(runs.frozen_before) > 300
     # Nothing anywhere in the repository changed either.
     assert runs.status_after == runs.status_before
 

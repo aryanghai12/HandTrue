@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 REPO = pathlib.Path(r"C:\Users\aryan\Videos\Velra")
-BIN = REPO / "target" / "debug" / "velra.exe"
+BIN = REPO / "target" / "debug" / ("velra.exe" if os.name == "nt" else "velra")
 THREADS, PER = 8, 25
 
 
