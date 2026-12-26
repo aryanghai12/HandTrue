@@ -57,6 +57,15 @@ Run `velra enable` once after upgrading. Until then the parts below stay off.
   exist, a runner that is not installed, a filter that matches nothing. (D154)
 - `passed 722, failed 0` in the output of a build or lint run is no longer read
   as a failure. (D164)
+- `/pickup` is answered by the hook in VS Code too, where the open file is sent
+  in front of what you typed. (D165)
+- A handoff quotes what you typed before what you pasted. A question under a
+  long paste used to be cut off, and lines of a pasted terminal session could
+  be listed as your rules. (D165)
+- The same check with and without `2>&1` or `> out.txt` is one check, so a
+  later pass clears an earlier failure. `(cd web; npm test) > out.txt` is
+  recognised as a test run. (D166)
+- `velra doctor` no longer reports errors older than 14 days as recent. (D167)
 - Text inside a here-document is no longer read as commands, so writing a
   script that contains `pytest` or `git reset --hard` is neither a test run nor
   a restore. An apostrophe in a shell comment no longer hides what follows.

@@ -7,7 +7,7 @@
 //! (DECISIONS D158).
 
 use crate::changes::{self, Changes};
-use crate::commands::classify;
+use crate::commands::{self, classify, ungrouped, without_redirections};
 use crate::model::{CommandKind, Outcome};
 use crate::text::truncate_chars;
 use crate::{hash, paths, shell, snapshot, testids, time};
@@ -38,24 +38,31 @@ pub struct Check {
 /// `cd /repo && pytest tests -q 2>&1 | tail -5`.
 pub fn scope(command: &str) -> String {
     let sub = classify(command).subcommand;
-    let mut out: Vec<String> = Vec::new();
-    let mut words = shell::command_words(&sub).into_iter();
-    while let Some(w) = words.next() {
-        if let Some(at) = w.find('>') {
-            // `2>&1`, `> out.txt`, `>out.txt`
-            if w[at + 1..].is_empty() {
-                words.next();
+    let out: Vec<String> = without_redirections(shell::command_words(&sub))
+        .into_iter()
+        .map(|w| {
+            if w.contains(char::is_whitespace) {
+                format!("'{w}'")
+            } else {
+                w
             }
-            continue;
-        }
-        out.push(if w.contains(char::is_whitespace) {
-            format!("'{w}'")
-        } else {
-            w
-        });
-    }
+        })
+        .collect();
     let text = if out.is_empty() { sub } else { out.join(" ") };
-    truncate_chars(&text, 100).into_owned()
+    truncate_chars(&ungrouped(&text), 100).into_owned()
+}
+
+/// [`scope`] of a stored check. The stored command line is cut to a length,
+/// and when what ran lies past the cut, only the signature still names it.
+fn stored_scope(kind: CommandKind, command: &str, signature: &str) -> String {
+    if classify(command).kind == kind {
+        return scope(command);
+    }
+    let ran = signature
+        .strip_prefix(kind.as_str())
+        .and_then(|s| s.strip_prefix(':'))
+        .unwrap_or(command);
+    truncate_chars(ran, 100).into_owned()
 }
 
 /// A short name for the evidence line: the one test a run named, or else what
@@ -96,10 +103,16 @@ pub fn checks(
              AND kind IN ('test', 'build', 'lint') ORDER BY ts_ms, id",
         )?
         .query_map(params![session_id, epoch], |r| {
+            let kind = CommandKind::parse(&r.get::<_, String>(1)?).unwrap_or(CommandKind::Other);
+            let stored: String = r.get(2)?;
             Ok(Row {
                 id: r.get(0)?,
-                kind: CommandKind::parse(&r.get::<_, String>(1)?).unwrap_or(CommandKind::Other),
-                signature: r.get(2)?,
+                kind,
+                // Again, for rows an older build wrote with redirections.
+                signature: match stored.split_once(':') {
+                    Some((_, ran)) => commands::signature(kind, ran),
+                    None => stored,
+                },
                 command: r.get(3)?,
                 outcome: Outcome::parse(&r.get::<_, String>(4)?).unwrap_or(Outcome::Unknown),
                 excerpt: r.get(5)?,
@@ -157,7 +170,7 @@ pub fn checks(
             weak,
             kind: r.kind,
             signature: r.signature.clone(),
-            scope: scope(&r.command),
+            scope: stored_scope(r.kind, &r.command, &r.signature),
             outcome: r.outcome,
             ts_ms: r.ts_ms,
             failed_before_ms,
@@ -559,6 +572,13 @@ mod tests {
             "pytest tests -q"
         );
         assert_eq!(scope("npm test > out.txt"), "npm test");
+        assert_eq!(scope("(cd a; npm test) > out.txt 2>&1"), "npm test");
+        assert_eq!(scope("pytest -k 'a > b'"), "pytest -k 'a > b'");
+        // Cut before the command that ran.
+        assert_eq!(
+            stored_scope(CommandKind::Test, "git add -A && cat > x", "test:pytest -q"),
+            "pytest -q"
+        );
         assert_eq!(name("pytest tests/test_a.py::test_retry -q"), "test_retry");
         assert_eq!(name("pytest tests -q"), "pytest tests -q");
         assert_eq!(name("pytest a.py::x b.py::y"), "pytest a.py::x b.py::y");

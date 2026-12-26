@@ -228,6 +228,7 @@ fn user_text(record: &serde_json::Value) -> Option<String> {
             .join(" "),
         _ => return None,
     };
+    let text = crate::prompt::typed_first(&text);
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with("<command-name>") {
         return None;

@@ -552,7 +552,7 @@ pub struct Intents {
 /// message outright. The ledger is not rewritten; the snapshot reads through
 /// it, so an existing session restores correctly without a migration.
 pub fn user_text(stored: &str) -> String {
-    crate::intent::normalize_prompt(crate::prompt::authored(stored))
+    crate::intent::normalize_prompt(&crate::prompt::typed_first(crate::prompt::authored(stored)))
 }
 
 /// Selects the objective, the subtask and the latest message from an epoch's

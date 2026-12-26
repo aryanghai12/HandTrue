@@ -41,7 +41,7 @@ so read the `test result:` lines or the exit code, not `... FAILED` lines.
 
 ## Rust suites
 
-Unit tests live beside the code (239 in `velra-core`, 34 in the `velra`
+Unit tests live beside the code (243 in `velra-core`, 35 in the `velra`
 binary). Integration tests in `crates/velra/tests/` drive the real binary
 through `crates/velra/tests/common/`.
 

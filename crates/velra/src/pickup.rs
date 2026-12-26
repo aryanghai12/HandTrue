@@ -19,20 +19,20 @@ const LIST_MAX: usize = 8;
 
 /// The arguments of a typed `/pickup`, or `None` when `prompt` is not one.
 pub fn typed(prompt: &str) -> Option<String> {
-    let p = prompt.trim();
-    if let Some(rest) = p.strip_prefix("/pickup") {
+    // VS Code puts the open file in front of what was typed.
+    let parts = velra_core::prompt::split(prompt);
+    if let Some(rest) = parts.authored.strip_prefix("/pickup") {
         return (rest.is_empty() || rest.starts_with(char::is_whitespace))
             .then(|| rest.trim().to_string());
     }
     // How the client writes an expanded command.
-    if p.starts_with("<command-") && p.contains("<command-name>/pickup</command-name>") {
-        let args = p
-            .split_once("<command-args>")
-            .and_then(|(_, r)| r.split_once("</command-args>"))
-            .map(|(a, _)| a.trim().to_string());
-        return Some(args.unwrap_or_default());
-    }
-    None
+    let inner = |tag: &str| {
+        let block = parts.injected.iter().find(|b| b.tag == tag)?;
+        let (_, rest) = block.text.split_once('>')?;
+        Some(rest.rsplit_once("</")?.0.trim())
+    };
+    (inner("command-name") == Some("/pickup"))
+        .then(|| inner("command-args").unwrap_or_default().to_string())
 }
 
 /// What a pickup gives back.
@@ -224,7 +224,24 @@ mod tests {
             typed("<command-name>/pickup</command-name><command-args>2</command-args>").as_deref(),
             Some("2")
         );
-        for p in ["/pickups", "run /pickup", "pickup", ""] {
+        let ide = "<ide_opened_file>The user opened the file /r/a.md in the IDE.</ide_opened_file>";
+        assert_eq!(typed(&format!("{ide}\n/pickup")).as_deref(), Some(""));
+        assert_eq!(typed(&format!("{ide}\n/pickup 2")).as_deref(), Some("2"));
+        assert_eq!(
+            typed(&format!(
+                "{ide}<command-name>/pickup</command-name><command-args>2</command-args>"
+            ))
+            .as_deref(),
+            Some("2")
+        );
+        for p in [
+            "/pickups",
+            "run /pickup",
+            "pickup",
+            "",
+            "<ide_selection>/pickup</ide_selection> what is this?",
+            "<command-name>/review</command-name><command-args>/pickup</command-args>",
+        ] {
             assert_eq!(typed(p), None, "{p}");
         }
         assert!(looks_like_id("8790abcd") && looks_like_id("0199b0f2-4c31"));

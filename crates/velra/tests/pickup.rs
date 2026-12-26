@@ -403,6 +403,39 @@ fn several_sessions_are_listed_and_one_is_picked() {
     assert_eq!(a.velra(&["pickup", "17"]).0, 1);
 }
 
+/// As VS Code sends it: the open file in front of what was typed, and a paste
+/// in front of the question about it (DECISIONS D165).
+#[test]
+fn a_message_from_vs_code_is_read_for_what_was_typed() {
+    let ide = "<ide_opened_file>The user opened the file /r/PLAN.md in the IDE. This may or may \
+               not be related to the current task.</ide_opened_file>\n";
+    let mut a = Agent::new();
+    a.session(A)
+        .prompt(&format!("{ide}Payment retries need the original key."));
+    a.write("src/pay.py", "x = 1\n");
+    a.passes("pytest -q 2>&1", "3 passed in 0.1s");
+    a.passes("pytest -q", "3 passed in 0.1s");
+    let log = "Velra is on now.\n\nKeep coding normally.\n\n".repeat(30);
+    a.prompt(&format!(
+        "<pasted_content id=\"45\">\n\u{276f} velra setup\n{log}</pasted_content id=\"45\">\n\nwhy is \
+         there no pickup command?"
+    ));
+    a.stop("It is typed in Claude Code.");
+    a.session(B);
+    let got = context(&a.prompt(&format!("{ide}/pickup")));
+    has(
+        &got,
+        &[
+            "<VELRA_PICKUP",
+            "Payment retries need the original key.",
+            "Last request: why is there no pickup command? [pasted: \u{276f} velra setup",
+        ],
+    );
+    assert!(!got.contains("pasted_content"), "{got}");
+    assert!(!got.contains("[THE USER'S RULES]"), "{got}");
+    assert_eq!(got.matches("PASSED `pytest -q`").count(), 1, "{got}");
+}
+
 #[test]
 fn what_was_picked_up_is_handed_on() {
     let mut a = Agent::new();

@@ -518,6 +518,59 @@ pub fn lead_in(line: &str) -> Option<Region> {
     None
 }
 
+/// Whether a line is a command at a shell prompt: `$ make`, `❯ make`,
+/// `➜  repo git:(main) make`, `me@host:~/repo$ make`, `PS C:\> make`.
+fn shell_prompt(line: &str) -> bool {
+    let t = line.trim_start();
+    if ["$ ", "\u{276f} ", "\u{279c} "]
+        .iter()
+        .any(|p| t.starts_with(p))
+        || (t.starts_with("PS ") && t.contains(":\\"))
+    {
+        return true;
+    }
+    // `user@host:dir$ `
+    t.split_once(['$', '#']).is_some_and(|(head, rest)| {
+        rest.starts_with(' ')
+            && head
+                .split_once('@')
+                .is_some_and(|(user, at)| !user.is_empty() && at.contains(':'))
+            && !head.contains(' ')
+    })
+}
+
+/// Marks each paste the client wrapped that begins at a shell prompt: a
+/// terminal session, prose lines included. What a program printed (`Keep
+/// coding normally.` in an installer's text) is not a rule the user stated.
+/// Any other paste stays the user's text.
+fn mark_pasted_sessions(lines: &[&str], kinds: &mut [Line]) {
+    let mut i = 0;
+    while i < lines.len() {
+        let open = lines[i].trim();
+        i += 1;
+        let Some(attrs) = open
+            .strip_prefix("<pasted_content")
+            .and_then(|r| r.strip_suffix('>'))
+        else {
+            continue;
+        };
+        let close = format!("</pasted_content{attrs}>");
+        let Some(len) = lines[i..].iter().position(|l| l.trim() == close) else {
+            continue;
+        };
+        let body = i..i + len;
+        i += len + 1;
+        let first = lines[body.clone()].iter().find(|l| !l.trim().is_empty());
+        if first.is_some_and(|l| shell_prompt(l)) {
+            for k in &mut kinds[body] {
+                if *k == Line::Prose {
+                    *k = Line::Output;
+                }
+            }
+        }
+    }
+}
+
 /// Classifies every line of `text` (as `str::lines` splits it).
 pub fn classify(text: &str) -> Vec<Line> {
     let lines: Vec<&str> = text.lines().collect();
@@ -551,6 +604,8 @@ pub fn classify(text: &str) -> Vec<Line> {
             indented_block = true;
         }
     }
+
+    mark_pasted_sessions(&lines, &mut kinds);
 
     // A paragraph most of whose lines are output is output.
     let mut i = 0;
@@ -734,6 +789,34 @@ mod tests {
         assert_eq!(k, vec![Line::Prose, Line::Prose]);
         let k = kinds("Rules:\n- never change X\n    - keep the old reader");
         assert!(k.iter().all(|k| *k == Line::Prose), "{k:?}");
+    }
+
+    #[test]
+    fn a_pasted_terminal_session_is_output_and_other_pastes_are_not() {
+        let paste = |first: &str| {
+            kinds(&format!(
+                "<pasted_content id=\"4\">\n{first}\nIt is on now.\n\nKeep coding normally.\n\
+                 </pasted_content id=\"4\">\n\nNever push."
+            ))
+        };
+        for p in [
+            "\u{276f} ./velra setup",
+            "$ make",
+            "me@host:~/r$ make",
+            "PS C:\\r> make",
+        ] {
+            let k = paste(p);
+            assert_eq!(
+                (k[2], k[4], k[7]),
+                (Line::Output, Line::Output, Line::Prose),
+                "{p}"
+            );
+        }
+        let k = paste("Refactor the loader. Mail a@b.c about the $ 5 fee.");
+        assert_eq!((k[2], k[4]), (Line::Prose, Line::Prose));
+        // Never closed: nothing says where it ends.
+        let k = kinds("<pasted_content id=\"4\">\n$ make\nKeep it.");
+        assert_eq!(k[2], Line::Prose);
     }
 
     #[test]

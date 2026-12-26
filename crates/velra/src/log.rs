@@ -111,8 +111,21 @@ pub fn debug(
     );
 }
 
-/// Reads the last `n` lines of `errors.log` for `velra doctor`.
-pub fn tail_errors(home: &Path, n: usize) -> Vec<String> {
+/// How long `velra doctor` calls an error recent.
+const RECENT_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+
+/// The last `n` lines of `errors.log` from the last [`RECENT_MS`], for
+/// `velra doctor`.
+pub fn recent_errors(home: &Path, n: usize, now_ms: i64) -> Vec<String> {
+    let since = velra_core::time::rfc3339_utc(now_ms - RECENT_MS);
+    let mut lines = tail_errors(home, n);
+    // A line without a time is kept: nothing says it is old.
+    lines.retain(|l| !l.starts_with("20") || l.as_str() >= since.as_str());
+    lines
+}
+
+/// Reads the last `n` lines of `errors.log`.
+fn tail_errors(home: &Path, n: usize) -> Vec<String> {
     let path = crate::home::logs_dir(home).join("errors.log");
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -127,6 +140,15 @@ pub fn tail_errors(home: &Path, n: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_error_is_not_recent() {
+        let dir = tempfile::tempdir().unwrap();
+        error(Some(dir.path()), "hook stop", None, "boom");
+        let now = velra_core::time::now_ms();
+        assert_eq!(recent_errors(dir.path(), 3, now).len(), 1);
+        assert!(recent_errors(dir.path(), 3, now + RECENT_MS + 5_000).is_empty());
+    }
 
     /// Phase 9: whatever a message quotes -- the panic hook logs `panic:
     /// {info}` as it is -- is redacted before it reaches the file.

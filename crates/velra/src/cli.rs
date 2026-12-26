@@ -1857,7 +1857,7 @@ fn cmd_doctor(json: bool) -> i32 {
         )));
     }
 
-    let errors = crate::log::tail_errors(&home, 3);
+    let errors = crate::log::recent_errors(&home, 3, velra_core::time::now_ms());
     if errors.is_empty() {
         checks.push(Check::Ok("no recent errors".into()));
     } else {

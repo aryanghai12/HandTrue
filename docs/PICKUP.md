@@ -132,8 +132,8 @@ runs.
 - In a very large repository the search for changed files can run out of time.
   It then says "not checked".
 - How the line and the held message look in each Claude Code app has not been
-  checked by a person yet. `/pickup` as a skill is documented for the terminal
-  and the desktop app, not for VS Code.
+  checked by a person yet. `/pickup` has been used in VS Code; in the terminal
+  and the desktop app it is documented by Claude Code but not yet tried.
 
 ---
 

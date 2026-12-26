@@ -122,30 +122,50 @@ fn is_python(exe: &str) -> bool {
 }
 
 /// `sub` without the brackets of a group it opens or closes: the parts of
-/// `(cd web && npm test)` are `(cd web` and `npm test)`.
-fn ungrouped(sub: &str) -> &str {
-    let mut s = sub.trim_start_matches(['(', ' ']);
-    while s.ends_with(')') && s.matches(')').count() > s.matches('(').count() {
-        s = s[..s.len() - 1].trim_end();
+/// `(cd web && npm test) > out.txt` are `(cd web` and `npm test) > out.txt`.
+pub fn ungrouped(sub: &str) -> String {
+    let sub = sub.trim_start_matches(['(', ' ']);
+    let mut out = String::with_capacity(sub.len());
+    let (mut depth, mut quote, mut escaped) = (0u32, None, false);
+    for c in sub.chars() {
+        if escaped {
+            escaped = false;
+        } else {
+            match (quote, c) {
+                (None | Some('"'), '\\') => escaped = true,
+                (Some(q), _) if q == c => quote = None,
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '(') => depth += 1,
+                // Closes what an earlier part opened.
+                (None, ')') if depth == 0 => {
+                    out.truncate(out.trim_end().len());
+                    continue;
+                }
+                (None, ')') => depth -= 1,
+                _ => {}
+            }
+        }
+        out.push(c);
     }
-    s
+    out.truncate(out.trim_end().len());
+    out
 }
 
 /// Classifies a command line. Across subcommands the highest-priority kind
 /// wins (test > build > lint > git > other); ties keep the first subcommand.
 pub fn classify(command: &str) -> Classified {
-    let mut best: Option<(CommandKind, &str)> = None;
+    let mut best: Option<(CommandKind, String)> = None;
     for sub in split_subcommands(command) {
         let sub = ungrouped(sub);
-        let kind = classify_words(&command_words(sub));
-        if best.is_none_or(|(k, _)| kind < k) {
+        let kind = classify_words(&command_words(&sub));
+        if best.as_ref().is_none_or(|(k, _)| kind < *k) {
             best = Some((kind, sub));
         }
     }
     match best {
         Some((kind, sub)) if kind != CommandKind::Other => Classified {
             kind,
-            subcommand: sub.to_string(),
+            subcommand: sub,
         },
         _ => Classified {
             kind: CommandKind::Other,
@@ -154,10 +174,34 @@ pub fn classify(command: &str) -> Classified {
     }
 }
 
+/// `words` without output redirections (`2>&1`, `> out.txt`, `&>out.txt`):
+/// where the output went is not part of what ran. A quoted argument that
+/// holds a `>` stays.
+pub fn without_redirections(words: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(words.len());
+    let mut words = words.into_iter();
+    while let Some(w) = words.next() {
+        let target = w
+            .strip_prefix('&')
+            .unwrap_or_else(|| w.trim_start_matches(|c: char| c.is_ascii_digit()))
+            .strip_prefix('>');
+        match target {
+            Some(t) if !w.contains(char::is_whitespace) => {
+                if t.trim_start_matches(['>', '|', '&']).is_empty() {
+                    words.next();
+                }
+            }
+            _ => out.push(w),
+        }
+    }
+    out
+}
+
 /// Signature: kind + normalized subcommand (whitespace collapsed, env
-/// assignments stripped, `--color*` / `--reporter*` flags removed).
+/// assignments stripped, `--color*` / `--reporter*` flags and output
+/// redirections removed).
 pub fn signature(kind: CommandKind, subcommand: &str) -> String {
-    let words = tokenize(subcommand);
+    let words = without_redirections(tokenize(subcommand));
     let mut out: Vec<&str> = Vec::with_capacity(words.len());
     let mut i = 0;
     let mut leading = true;
@@ -181,7 +225,8 @@ pub fn signature(kind: CommandKind, subcommand: &str) -> String {
         out.push(w);
         i += 1;
     }
-    format!("{}:{}", kind.as_str(), collapse_whitespace(&out.join(" ")))
+    let text = collapse_whitespace(&out.join(" "));
+    format!("{}:{}", kind.as_str(), ungrouped(&text))
 }
 
 /// Parses Claude Code's `Exit code N` first line of a failed shell tool.
@@ -283,10 +328,6 @@ pub struct OutcomeInput<'a> {
     pub output: &'a str,
 }
 
-/// Outcome per §14, with zero-count neutralization, and a pass only where one
-/// was seen: from the runner's own exit status or its own summary
-/// (`crate::runner`, DECISIONS D151). A run whose result cannot be read is
-/// `Unknown`.
 /// The count a summary gives the word at `i`, "failed": the number after it
 /// where the line puts labels first (`passed 7, failed 0`), else the nearest
 /// one before it in its clause (`3 of 10 checks failed`).
@@ -322,6 +363,10 @@ fn counts_failures(line: &str) -> bool {
         .any(|i| bare(words[i]) == "failed" && own_count(&words, i).is_some_and(|n| n > 0))
 }
 
+/// Outcome per §14, with zero-count neutralization, and a pass only where one
+/// was seen: from the runner's own exit status or its own summary
+/// (`crate::runner`, DECISIONS D151). A run whose result cannot be read is
+/// `Unknown`.
 pub fn outcome(i: OutcomeInput<'_>) -> Outcome {
     if i.interrupted {
         return Outcome::Interrupted;
@@ -603,6 +648,12 @@ pub fn mentioned_files(
         let Some(found) = candidates.into_iter().find(|c| c.is_file()) else {
             continue;
         };
+        // `tests/../src/a.rs` is `src/a.rs`, and `../x` may lie outside.
+        let dotted = tok.path.split(['/', '\\']).any(|c| c == "..");
+        let found = match paths::canonical(&found) {
+            Some(c) if dotted => c,
+            _ => found,
+        };
         let rel = paths::relative_to_root_resolved(&found.to_string_lossy(), &root_str);
         if paths::is_absolute_str(&rel) {
             continue; // outside the project root
@@ -638,6 +689,60 @@ mod tests {
             background: false,
             output,
         })
+    }
+
+    #[test]
+    fn where_the_output_went_is_not_part_of_the_signature() {
+        let sig = |c: &str| {
+            let k = classify(c);
+            signature(k.kind, &k.subcommand)
+        };
+        for c in [
+            "cargo test -q",
+            "cargo test -q 2>&1",
+            "cargo test -q > out.txt 2>&1",
+            "cargo test -q &>out.txt",
+            "(cd a; cargo test -q) >> out.txt 2>&1",
+        ] {
+            assert_eq!(sig(c), "test:cargo test -q", "{c}");
+        }
+        assert_eq!(sig("pytest -k 'a > b'"), "test:pytest -k a > b");
+    }
+
+    #[test]
+    fn a_group_with_its_output_redirected_is_still_a_test_run() {
+        for c in [
+            "(cd a; npm test) > out.txt 2>&1",
+            "(cd a && npm test )",
+            "( npm test ) | tail -3",
+        ] {
+            assert_eq!(classify(c).kind, CommandKind::Test, "{c}");
+        }
+        for (sub, want) in [
+            ("npm test) > o", "npm test > o"),
+            ("echo $(date) x)", "echo $(date) x"),
+            ("pytest -k 'a)'", "pytest -k 'a)'"),
+            ("echo a\\)", "echo a\\)"),
+        ] {
+            assert_eq!(ungrouped(sub), want);
+        }
+    }
+
+    #[test]
+    fn a_mentioned_path_is_named_once_and_never_from_outside() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("r");
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "").unwrap();
+        std::fs::write(d.path().join("out.rs"), "").unwrap();
+        let got = mentioned_files(
+            "tests/../src/a.rs:3 src/a.rs:3 tests/../../out.rs:1",
+            Some(&root),
+            &root,
+        );
+        let got: Vec<&str> = got.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(got, ["src/a.rs"]);
     }
 
     #[test]
