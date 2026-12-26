@@ -1,6 +1,7 @@
 # CLI reference
 
-Every user-facing command in Velra 0.1.2. The help text below is the
+Every user-facing command in the current source. `setup`, `pickup` and `set`
+are not in the published 0.1.2. The help text below is the
 release binary's own `--help` output (`velra.exe` on Windows prints its file
 name in `Usage:`). `velra <command> --help` on your machine is
 authoritative. Example outputs are real output of the release binary;
@@ -13,8 +14,11 @@ Local-first, deterministic continuation for Claude Code: clear the context, keep
 Usage: velra <COMMAND>
 
 Commands:
-  enable   Register Velra's hooks in your Claude Code settings
-  disable  Remove Velra's hooks from your Claude Code settings
+  setup    Show everything Velra would change, ask once, and set it up
+  pickup   Continue earlier work: print what a session of this project left
+  set      Turn one part of Velra on or off; without arguments, list them
+  enable   Set Velra up without asking: hooks, skill and defaults
+  disable  Remove everything Velra added, and restore your settings
   status   Show whether Velra is enabled and what it is tracking
   inspect  Preview the capsule Velra would render for a session right now
   doctor   Diagnose the installation
@@ -28,8 +32,11 @@ Options:
 
 | Command | Use it to |
 |---|---|
-| [`velra enable`](#velra-enable) | register the hooks, once per machine |
-| [`velra disable`](#velra-disable) | remove them; optionally purge Velra's data |
+| [`velra setup`](#velra-setup) | see every change and set Velra up, once per machine |
+| [`velra pickup`](#velra-pickup) | print what an earlier session left, as `/pickup` does in Claude Code |
+| [`velra set`](#velra-set) | turn one part of Velra on or off |
+| [`velra enable`](#velra-enable) | set up without being asked |
+| [`velra disable`](#velra-disable) | remove everything; optionally purge Velra's data |
 | [`velra status`](#velra-status) | check that Velra is on, what it tracks, and whether a capsule is staged here |
 | [`velra doctor`](#velra-doctor) | diagnose a broken installation |
 | [`velra restore`](#velra-restore) | carry a previous session's state into your next session |
@@ -55,10 +62,90 @@ containing `.git`, otherwise the directory itself
 
 ---
 
+## `velra setup`
+
+```
+Show everything Velra would change, ask once, and set it up.
+
+This is what `npx velra` runs. `velra disable` takes it all out again.
+
+Usage: velra setup [OPTIONS]
+
+Options:
+      --yes
+          Do not ask
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+Lists what will change and what will not, asks `[y/N]`, and then does what
+`velra enable` does. On a non-terminal stdin it changes nothing and exits 1
+unless `--yes` is given. `npx velra` without arguments runs it.
+
+## `velra pickup`
+
+```
+Continue earlier work: print what a session of this project left.
+
+In Claude Code, type `/pickup`. Without an argument this lists the recent work when there is more than one session, and prints the handoff when there is one.
+
+Usage: velra pickup [OPTIONS] [WHICH]...
+
+Arguments:
+  [WHICH]...
+          A number from the list, a session id, or the start of one
+
+Options:
+      --list
+          Only list the sessions
+
+      --json
+
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+| Situation | Output | Exit |
+|---|---|---|
+| one earlier session, or `WHICH` names one | its handoff, a `<VELRA_PICKUP>` block of at most 2,500 estimated tokens | 0 |
+| several, and no `WHICH` | the numbered list | 0 |
+| nothing recorded here | `No earlier work is recorded for <root>.` | 0 |
+| `WHICH` names no session, more than one, or one of another project | `✗ Nothing was picked up: <reason>.` | 1 |
+| no database | `! No Velra database yet at …` | 1 |
+
+`--json` gives `{"workspace_root", "sessions": [{"session_id", "title",
+"last_event_ms", "evidence"}]}` for a list and `{"session_id", "tokens",
+"handoff"}` for one session. Run by an agent (`CLAUDE_CODE_SESSION_ID` is
+set), it leaves that session out of the list and records what it picked up.
+What the handoff says: [Pickup](PICKUP.md).
+
+## `velra set`
+
+```
+Turn one part of Velra on or off; without arguments, list them
+
+Usage: velra set [OPTIONS] [FEATURE] [VALUE]
+
+Arguments:
+  [FEATURE]  coauthor, evidence-line, held-message, state-file or plan-suggestion
+  [VALUE]    on or off
+
+Options:
+      --here  Only in the current project
+  -h, --help  Print help
+```
+
+Without arguments it lists each part and whether it is on here. `--here` acts
+on the current project only. Turning `state-file` off removes the file and its
+exclude line; `coauthor` also adds or removes the `attribution` setting. What
+each part does: [Pickup](PICKUP.md#turning-parts-off).
+
 ## `velra enable`
 
 ```
-Register Velra's hooks in your Claude Code settings
+Set Velra up without asking: hooks, skill and defaults
 
 Usage: velra enable [OPTIONS]
 
@@ -66,6 +153,10 @@ Options:
       --dry-run  Print the change as a diff without writing anything
   -h, --help     Print help
 ```
+
+It also installs the `/pickup` skill (never over one that is not Velra's),
+adds the empty `attribution` setting when yours says nothing about it, and
+writes `options.json`, which turns the parts on `velra set` lists on.
 
 Writes Velra's 13 hook handlers into the user-level Claude Code settings
 file (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`; a
@@ -90,8 +181,10 @@ $ velra enable
 ✓ Velra enabled for Claude Code.
   Settings: ~/.claude/settings.json  (backup: ~/.velra/backups/settings.json.<timestamp>.bak)
 
+  … what else was set up, on the first run …
+
 Nothing else required. Keep coding normally.
-Tip: `velra restore` carries a session's state into your next one; `velra inspect` previews it.
+Tip: to continue earlier work, start a new Claude Code session and type /pickup in its message box.
 ```
 
 | Situation | Output | Exit |
@@ -112,7 +205,7 @@ repairs a moved binary.
 ## `velra disable`
 
 ```
-Remove Velra's hooks from your Claude Code settings
+Remove everything Velra added, and restore your settings
 
 Usage: velra disable [OPTIONS]
 
@@ -123,7 +216,8 @@ Options:
   -h, --help     Print help
 ```
 
-Removes only Velra's handlers. If the settings file had no `hooks` key
+Removes Velra's handlers, its `/pickup` skill, the `attribution` setting it
+added, and every state file with its exclude line. If the settings file had no `hooks` key
 before `velra enable`, the key is removed too, so the file is byte-identical
 to its pre-enable state. `--purge` deletes everything in `$VELRA_HOME`
 except `backups/`, after a `[y/N]` prompt; on a non-terminal stdin the

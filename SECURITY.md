@@ -32,8 +32,8 @@ and a reproduction. We aim to acknowledge within 72 hours.
 ## Persistence surfaces
 
 Everything Velra writes is under `$VELRA_HOME` (default `~/.velra`,
-`%USERPROFILE%\.velra` on Windows), plus one edit to your Claude Code
-settings file. On POSIX the directory is created `0700` and files `0600`
+`%USERPROFILE%\.velra` on Windows), plus the `/pickup` skill and one edit to
+your Claude Code settings file, and `.velra/STATE.md` in Git repositories. On POSIX the directory is created `0700` and files `0600`
 (`security::state_files_are_private_on_posix`). On Windows the files take
 the default permissions of your user profile; Velra sets no ACLs of its own.
 
@@ -44,12 +44,17 @@ the default permissions of your user profile; Velra sets no ACLs of its own.
 | `staged/<workspace_id>/capsule.<gen>.json` | a capsule staged by `velra restore`, until delivered or 7 days old |
 | `logs/errors.log`, `logs/debug.log` | internal errors and refusals; per-hook timing only with `VELRA_LOG=debug` |
 | `backups/` | copies of your Claude Code settings file, taken before each edit |
-| `state.json`, `config.toml`, `disabled` | what `enable` did; your settings; the kill switch |
+| `state.json`, `options.json`, `config.toml`, `disabled` | what `enable` did; which parts are off; your settings; the kill switch |
+| `state-files/` | which repositories hold a state file |
 | `velra.db.corrupt-*` | a database moved aside because SQLite reported it corrupt |
 
-Velra **never writes inside your repository** and never touches
-project-level `.claude/settings*.json`. It edits only its own handlers in
-your user-level Claude Code settings file.
+Inside a repository Velra writes only `.velra/STATE.md`, a redacted summary of
+the current work, and only once `.velra/` is in that clone's
+`.git/info/exclude`, so that Git leaves it out of every commit. It takes the
+default permissions of the repository. `velra set state-file off` turns it off
+and removes it. Velra never touches project-level `.claude/settings*.json`. In
+your user-level settings file it edits only its own handlers, and adds an empty
+`attribution` setting when there is none.
 
 ## What is captured from a session
 
@@ -65,23 +70,29 @@ Per hook event, redacted and then size-capped (a whole event is at most
 - **commands**, up to 2 KiB, and the last 8 KiB of their output,
   ANSI-stripped;
 - **test, build and lint outcomes**, with a short failure excerpt;
+- **the agent's plan and task list** (item texts, up to 200 characters each);
+- **the end of each turn**: up to 1 KiB of the agent's last message, for what
+  it says is done and comes next;
 - **lifecycle facts**: session start and end, compaction triggers;
 - **Claude Code's compaction summary**, when `PostCompact` supplies one:
   redacted, capped at 32 KiB, stored for diagnostics. It is text a model
   wrote about your conversation. No capsule is built from it.
 
 Velra does not store whole files (only hashes), does not record the
-assistant's replies, and does not call any model.
+assistant's other replies or its reasoning, and does not call any model.
 
 ## Transcripts
 
-Two read-only paths open Claude Code's transcripts under
+Three read-only paths open Claude Code's transcripts under
 `~/.claude/projects/`:
 
 - `velra restore` reads the first 256 KiB of each transcript in the current
   workspace to label sessions in its picker;
 - `velra inspect --trace` searches the chosen session's transcript to
-  report whether a string ever appeared in it.
+  report whether a string ever appeared in it;
+- the held message (`velra set held-message`) reads the last 1 MiB for how
+  large the conversation was and when it last had an answer. `/pickup` reads
+  the first 256 KiB of each listed session for its title.
 
 Nothing read from a transcript is stored, and no capsule is built from one.
 
@@ -143,6 +154,9 @@ session in the **same workspace** receives it as context.
   directories on `PATH`, never from the current directory, so a `claude`
   checked into a repository is not executed. It is stopped after 3
   seconds; on Windows, together with every process it started (`taskkill /T`).
+- **Git** is started in one place: after the agent commits, `git log` reads the
+  unpushed messages, from an absolute directory on `PATH` and with signature
+  display and file-system monitors off, for at most 120 ms.
 - **Settings edits** preserve comments, key order and a byte order mark,
   take a backup first, and replace the file atomically. `velra disable`
   restores it byte for byte when Velra's hooks were the only ones added.

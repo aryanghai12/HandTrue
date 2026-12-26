@@ -161,6 +161,9 @@ pub struct State {
     pub claude_version: Option<String>,
     pub velra_version: Option<String>,
     pub last_backup: Option<String>,
+    /// Whether `enable` added the attribution setting, which `disable` then
+    /// takes out.
+    pub attribution_added: bool,
 }
 
 impl State {

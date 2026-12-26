@@ -370,6 +370,73 @@ fn capped<'a>(
     }
 }
 
+/// `text` with what the user typed first and what they pasted after it, in
+/// brackets, without the client's `<pasted_content>` tags. A message that is
+/// nothing but a paste is the paste.
+///
+/// Every place that quotes a prompt cuts it to a length. `<log of 2,000
+/// characters> why does this fail?` was cut to the log, and the question was
+/// lost (DECISIONS D165).
+pub fn typed_first(text: &str) -> std::borrow::Cow<'_, str> {
+    const OPEN: &str = "<pasted_content";
+    if !text.contains(OPEN) {
+        return text.into();
+    }
+    let (mut typed, mut pasted) = (Vec::new(), Vec::new());
+    let mut rest = text;
+    while let Some(at) = rest.find(OPEN) {
+        let Some(tag_end) = rest[at..].find('>').map(|i| at + i) else {
+            break;
+        };
+        let body = &rest[tag_end + 1..];
+        // The closing tag repeats the attributes, so a paste inside a paste
+        // does not end the outer one.
+        let same = format!("</pasted_content{}>", &rest[at + OPEN.len()..tag_end]);
+        let close = [same.as_str(), "</pasted_content>"]
+            .iter()
+            .find_map(|c| body.find(c).map(|i| (i, i + c.len())));
+        typed.push(rest[..at].trim());
+        match close {
+            Some((end, next)) => {
+                pasted.push(untagged(&body[..end]));
+                rest = &body[next..];
+            }
+            // Cut off: nothing says where the paste ended.
+            None => rest = body,
+        }
+    }
+    typed.push(rest.trim());
+    typed.retain(|t| !t.is_empty());
+    let pasted = pasted.join("\n");
+    if typed.is_empty() {
+        return pasted.into();
+    }
+    let typed = typed.join(" ");
+    if pasted.trim().is_empty() {
+        return typed.into();
+    }
+    format!("{typed} [pasted: {pasted}]").into()
+}
+
+/// A paste without the tags of pastes inside it.
+fn untagged(paste: &str) -> String {
+    let mut out = String::new();
+    let mut rest = paste;
+    while let Some(at) = ["<pasted_content", "</pasted_content"]
+        .iter()
+        .filter_map(|t| rest.find(t))
+        .min()
+    {
+        out.push_str(&rest[..at]);
+        match rest[at..].find('>') {
+            Some(i) => rest = &rest[at + i + 1..],
+            None => return out.trim().to_string(),
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
 /// The user's own text of a prompt; see [`split`].
 pub fn authored(raw: &str) -> &str {
     split(raw).authored
@@ -1323,6 +1390,28 @@ mod tests {
         assert_eq!(origin("local-command-caveat"), Some(Origin::Harness));
         assert_eq!(origin("VELRA_WORKSPACE_STATE"), Some(Origin::Velra));
         assert_eq!(origin("pasted_content"), None);
+        let id = "id=\"7\"";
+        for (raw, want) in [
+            ("fix it", "fix it"),
+            (
+                &*format!("<pasted_content {id}>\n$ make\nboom\n</pasted_content {id}>\n\nwhy?"),
+                "why? [pasted: $ make\nboom]",
+            ),
+            (
+                &*format!("see <pasted_content {id}>a</pasted_content {id}> and <pasted_content id=\"8\">b</pasted_content id=\"8\"> ok"),
+                "see and ok [pasted: a\nb]",
+            ),
+            (&*format!("<pasted_content {id}>\nDo x.\n</pasted_content {id}>"), "Do x."),
+            (
+                &*format!("<pasted_content {id}>a <pasted_content id=\"8\">b</pasted_content id=\"8\"> c</pasted_content {id}> go"),
+                "go [pasted: a b c]",
+            ),
+            // Cut off by the storage bound: no word is dropped.
+            (&*format!("go <pasted_content {id}> a b"), "go a b"),
+            ("<pasted_content id", "<pasted_content id"),
+        ] {
+            assert_eq!(typed_first(raw), want, "{raw}");
+        }
         assert_eq!(origin("idea"), None);
         assert_eq!(origin("commander"), None);
     }

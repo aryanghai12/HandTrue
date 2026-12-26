@@ -15,6 +15,10 @@ pub fn split_subcommands(cmd: &str) -> Vec<&str> {
 
 /// Byte ranges of [`split_subcommands`]'s parts, for callers that need to
 /// slice the original line rather than rebuild it.
+///
+/// The body of a here-document is data and belongs to no part: `cat > run.sh
+/// <<EOF` with `git reset --hard` in the body resets nothing (D154). A body
+/// fed to a shell (`bash <<EOF`) is a script, and is split like one.
 pub fn subcommand_ranges(cmd: &str) -> Vec<(usize, usize)> {
     fn push(cmd: &str, from: usize, to: usize, parts: &mut Vec<(usize, usize)>) {
         let piece = &cmd[from..to];
@@ -30,8 +34,31 @@ pub fn subcommand_ranges(cmd: &str) -> Vec<(usize, usize)> {
     let mut i = 0usize;
     let mut single = false;
     let mut double = false;
+    let mut heredocs: Vec<Heredoc> = Vec::new();
     while i < b.len() {
         let c = b[i];
+        // `cat <<EOF`, and inside a string `"$(cat <<EOF`.
+        if !single && c == b'<' && b.get(i + 1) == Some(&b'<') {
+            if let Some((doc, next)) = heredoc_at(cmd, i, &cmd[start..i]) {
+                heredocs.push(doc);
+                i = next;
+                continue;
+            }
+            // `<<<` is a here-string; neither it nor a shift opens a body.
+            while b.get(i) == Some(&b'<') {
+                i += 1;
+            }
+            continue;
+        }
+        if !single && c == b'\n' && !heredocs.is_empty() {
+            let end = skip_bodies(cmd, i + 1, &mut heredocs);
+            if !double {
+                push(cmd, start, i, &mut parts);
+                start = end;
+            }
+            i = end;
+            continue;
+        }
         if single {
             if c == b'\'' {
                 single = false;
@@ -67,6 +94,13 @@ pub fn subcommand_ranges(cmd: &str) -> Vec<(usize, usize)> {
                 }
                 continue;
             }
+            // A comment runs to the end of its line, whatever quotes it holds.
+            b'#' if i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'\n' | b';') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
             b'\'' => single = true,
             b'"' => double = true,
             b'&' if b.get(i + 1) == Some(&b'&') => {
@@ -93,6 +127,99 @@ pub fn subcommand_ranges(cmd: &str) -> Vec<(usize, usize)> {
     }
     push(cmd, start, b.len(), &mut parts);
     parts
+}
+
+/// A here-document waiting for its body, which starts on the next line.
+struct Heredoc {
+    delimiter: String,
+    /// `<<-`: the closing delimiter may be indented with tabs.
+    dash: bool,
+    /// The body is a script for a shell, not data.
+    script: bool,
+}
+
+/// The here-document `cmd[at..]` opens (`<<EOF`, `<<-'EOF'`), and where the
+/// text after its delimiter starts. `None` for `<<<`, for a shift, and for a
+/// delimiter no later line closes.
+fn heredoc_at(cmd: &str, at: usize, before: &str) -> Option<(Heredoc, usize)> {
+    let b = cmd.as_bytes();
+    let mut i = at + 2;
+    if b.get(i) == Some(&b'<') {
+        return None;
+    }
+    let dash = b.get(i) == Some(&b'-');
+    i += usize::from(dash);
+    while matches!(b.get(i), Some(b' ' | b'\t')) {
+        i += 1;
+    }
+    let quote = b.get(i).copied().filter(|c| matches!(c, b'\'' | b'"'));
+    i += usize::from(quote.is_some() || b.get(i) == Some(&b'\\'));
+    let from = i;
+    while let Some(&c) = b.get(i) {
+        let ends = match quote {
+            Some(q) => c == q || c == b'\n',
+            None => c.is_ascii_whitespace() || b"|&;<>()'\"".contains(&c),
+        };
+        if ends {
+            break;
+        }
+        i += 1;
+    }
+    let delimiter = cmd.get(from..i)?.to_string();
+    i += usize::from(quote.is_some());
+    if delimiter.is_empty() {
+        return None;
+    }
+    let first = before.rsplit(['(', '|', ';']).next().unwrap_or(before);
+    let script = command_words(first).first().is_some_and(|w| {
+        matches!(
+            exe_basename(w).as_str(),
+            "bash" | "sh" | "zsh" | "dash" | "ksh"
+        )
+    });
+    let doc = Heredoc {
+        delimiter,
+        dash,
+        script,
+    };
+    let rest = cmd.get(i..)?;
+    let body = rest.find('\n')? + 1;
+    rest[body..]
+        .lines()
+        .any(|l| doc.closes(l))
+        .then_some((doc, i))
+}
+
+impl Heredoc {
+    fn closes(&self, line: &str) -> bool {
+        let line = line.trim_end_matches('\r');
+        let line = if self.dash {
+            line.trim_start_matches('\t')
+        } else {
+            line
+        };
+        line == self.delimiter
+    }
+}
+
+/// The position after the bodies of `docs`, which start at `from`. A script
+/// body is left to be split.
+fn skip_bodies(cmd: &str, from: usize, docs: &mut Vec<Heredoc>) -> usize {
+    let mut at = from;
+    for doc in std::mem::take(docs) {
+        if doc.script {
+            break;
+        }
+        let mut end = at;
+        for l in cmd[at..].split_inclusive('\n') {
+            end += l.len();
+            if doc.closes(l.trim_end_matches('\n')) {
+                break;
+            }
+        }
+        at = end;
+    }
+    at
 }
 
 /// Splits one subcommand into words, removing quotes.
@@ -200,7 +327,15 @@ fn strip_wrappers(mut words: Vec<String>) -> Vec<String> {
         if is_env_assignment(first)
             || matches!(
                 first,
-                "&" | "time" | "command" | "exec" | "nohup" | "sudo" | "env" | "npx" | "bunx"
+                "&" | "time"
+                    | "command"
+                    | "exec"
+                    | "nohup"
+                    | "sudo"
+                    | "env"
+                    | "npx"
+                    | "bunx"
+                    | "xvfb-run"
             )
         {
             words.remove(0);
@@ -249,7 +384,7 @@ fn strip_wrappers(mut words: Vec<String>) -> Vec<String> {
 
 /// Whether a subcommand only prepares the environment and says nothing about
 /// what the command line did.
-fn is_setup_only(sub: &str) -> bool {
+pub(crate) fn is_setup_only(sub: &str) -> bool {
     let words = command_words(sub);
     // `command_words` strips leading env assignments, so a subcommand that was
     // nothing but assignments comes back empty.
@@ -729,6 +864,12 @@ fn join_word(base: &str, p: &str) -> String {
     }
 }
 
+/// The script inside a `bash -c "…"`, `cmd /c …` or `powershell -Command …`
+/// command, with its dialect.
+pub fn nested(words: &[String]) -> Option<(String, Dialect)> {
+    nested_script(&exe_basename(words.first()?), words)
+}
+
 /// The script a shell wrapper runs, with its dialect: `bash -c "<script>"`
 /// (also `sh`, `zsh`, `dash`, and combined flags like `-lc`), `cmd /c <…>`,
 /// `powershell -Command <…>` / `pwsh -c <…>`.
@@ -1159,6 +1300,44 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_heredoc_body_is_not_a_command() {
+        let split = split_subcommands;
+        assert_eq!(
+            split("cat > run.sh <<'EOF'\npytest -q; don't\n| a |\nEOF\nls"),
+            ["cat > run.sh <<'EOF'", "ls"]
+        );
+        assert_eq!(
+            split("cat <<-E | wc -l\n\tgit stash\n\tE"),
+            ["cat <<-E", "wc -l"]
+        );
+        assert_eq!(
+            split("cat <<A <<B\n1\nA\n2\nB\npwd"),
+            ["cat <<A <<B", "pwd"]
+        );
+        let commit = "git commit -m \"$(cat <<'EOF'\nfix \"x\"; git reset --hard\nEOF\n)\" && ls";
+        assert_eq!(split(commit).len(), 2, "{:?}", split(commit));
+        // Fed to a shell, the body is a script.
+        assert_eq!(split("bash <<EOF\npytest\nEOF")[1], "pytest");
+        // Not here-documents.
+        assert_eq!(
+            split("grep x <<< \"a\"\npytest"),
+            ["grep x <<< \"a\"", "pytest"]
+        );
+        assert_eq!(split("echo $((1<<2))\npytest")[1], "pytest");
+        let fx = git_effects("cat > r.sh <<EOF\ngit reset --hard\nEOF", &|_| true);
+        assert!(!fx.any());
+    }
+
+    #[test]
+    fn a_comment_does_not_open_a_quote() {
+        assert_eq!(
+            split_subcommands("# don't rebuild\npytest -q # it's quick\nls")[1..],
+            ["pytest -q # it's quick", "ls"]
+        );
+        assert_eq!(split_subcommands("echo a#b; ls"), ["echo a#b", "ls"]);
+    }
 
     fn no_files(_: &str) -> bool {
         false

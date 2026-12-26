@@ -41,29 +41,30 @@ so read the `test result:` lines or the exit code, not `... FAILED` lines.
 
 ## Rust suites
 
-Unit tests live beside the code (208 in `velra-core`, 28 in the `velra`
+Unit tests live beside the code (243 in `velra-core`, 35 in the `velra`
 binary). Integration tests in `crates/velra/tests/` drive the real binary
 through `crates/velra/tests/common/`.
 
-| Suite | Covers | Tests (fault-injection / default) |
+| Suite | Covers | Tests on Linux (fault-injection / default) |
 |---|---|---:|
-| `adversarial.rs` | property and fault tests: kills at every write point, corrupt databases, racing processes | 22 / 16 |
+| `adversarial.rs` | property and fault tests: kills at every write point, corrupt databases, racing processes | 22 / 15 |
 | `capsule.rs` | capsule contents per state, the budget property, the ladder order, the token estimator | 23 / 23 |
 | `cli_contract.rs` | `--json` documents, exit codes, closed stdout | 6 / 6 |
 | `continuation_lifecycle.rs` | the `/compact` path end to end: checkpoint, delivery once per point, confirmation, expiry | 32 / 30 |
-| `fail_open.rs` | exit 0 and silence under an unusable home, panics, the watchdog, the kill switch | 8 / 6 |
+| `fail_open.rs` | exit 0 and silence under an unusable home, panics, the watchdog, the kill switch | 9 / 7 |
 | `ipc_contract.rs` | every recorded hook fixture, fuzzed and malformed stdin, output shape | 12 / 11 |
 | `ledger.rs` | constraints and the working-set ranking | 21 / 21 |
+| `pickup.rs` | `/pickup`, the evidence line, the state file, the held message, 100 agent commits in a real repository, setup and removal | 12 / 12 |
 | `lifecycle.rs` | the whole restore lifecycle through the real binary; replay rebuilds the same capsule; duplicate hook registration | 5 / 5 |
 | `ordering.rs` | logical event order, spooled events, rebuilds | 19 / 19 |
-| `platform.rs` | Windows and POSIX specifics: `PATH` search, path spellings, byte order marks, held-open files | 8 / 8 |
+| `platform.rs` | Windows and POSIX specifics: `PATH` search, path spellings, byte order marks, held-open files | 6 / 6 (8 / 8 on Windows) |
 | `prompt_classification.rs`, `prompt_semantics.rs` | what counts as the user's words and what a prompt means | 22 / 22, 19 / 19 |
 | `render_fidelity.rs` | what the rendered capsule claims against the snapshot | 15 / 15 |
 | `restore.rs` | `velra restore`: selection, isolation, determinism, redaction, atomic staging | 24 / 24 |
 | `retention.rs`, `retention_priority.rs` | exact identifiers and priority under the budget | 14 / 14, 20 / 20 |
 | `revert_provenance.rs` | revert, dead-end and file-version provenance | 25 / 25 |
 | `security.rs` | redaction everywhere, sensitive paths, the dependency audit, file modes | 7 / 7 |
-| `settings_edit.rs` | `enable`/`disable` against real settings files, byte-for-byte round trips | 17 / 17 |
+| `settings_edit.rs` | `enable`/`disable` against real settings files, byte-for-byte round trips | 18 / 18 |
 | `snapshot_selection.rs` | snapshot selection under pressure | 19 / 19 |
 | `staged_delivery.rs` | `SessionStart` delivery: sources, integrity, workspace, one-shot, fail-open | 42 / 42 |
 | `staging_claims.rs` | claim safety on the real file system: races, restages, killed holders | 10 / 8 |
@@ -116,12 +117,12 @@ Results for this release tree:
 
 | Platform | How | Result |
 |---|---|---|
-| Windows 11 x64, `x86_64-pc-windows-gnu` (local) | full matrix above | fault-injection 689 passed, 0 failed, 8 ignored; default 674 passed, 0 failed, 8 ignored; clippy and fmt clean; pytest 295 passed; both selftests, preflight and smoke passed |
-| Linux x64, Ubuntu 24.04 under WSL 2 (kernel 6.6), Rust 1.98.1, gcc 13.3 (local) | both cargo suites, on a copy of the working tree | all features 689 passed, 0 failed, 8 ignored; default 674 passed, 0 failed, 8 ignored. The Python suites were **not** run on Linux (no `pytest` in that environment) |
+| Linux x64, kernel 7.0 (local) | both cargo suites, clippy, fmt, the Python suites, selftests, preflight and smoke, on this tree | all features 745 passed, 0 failed, 8 ignored; default 729 passed, 0 failed, 8 ignored; pytest 296 passed, 7 skipped; the rest passed |
+| Windows 11 x64, `x86_64-pc-windows-gnu` | not run on this tree | **unverified**. The 0.1.2 tree passed the full matrix |
 | macOS | not run on this tree | **unverified**. The last CI run on macOS (`108c70d`, run 36422183210) failed; the Phase 12 fix (D146) has not run on macOS |
 | Windows MSVC, Linux glibc (CI) | not run on this tree | last CI run (`108c70d`): passed. Historical for this tree |
 
-Timing- and race-sensitive suites were also repeated three times each on
+On the 0.1.2 tree, timing- and race-sensitive suites were also repeated three times each on
 Windows with fault injection (`staging_claims`, `staged_delivery`,
 `lifecycle`, `storage_faults`, `continuation_lifecycle`, `adversarial`,
 `storage`): 21 runs, 0 failures.

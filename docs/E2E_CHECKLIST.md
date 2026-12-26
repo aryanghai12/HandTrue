@@ -79,6 +79,19 @@ Run `velra enable` again first if step 12 disabled it.
 | 20 | `velra restore --session <id> --dry-run`, then `velra inspect --session <id> --trace calc.py`. | The capsule prints without staging; the trace reports each layer and `first_loss`. | |
 | 21 | `velra restore --session <id>`, then `velra restore --clear`. | `✓ Discarded the staged capsule for <workspace root>.` | |
 
+### Pickup with evidence (after 0.1.2)
+
+Do each step in the terminal, in VS Code and in the desktop app. No automated
+test can show how these look.
+
+| # | Step | Expected | Result |
+|---|---|---|---|
+| 22 | Ask for a code change with a test run. | One `Velra:` line after the turn. `.velra/STATE.md` exists; `git status` does not show it. | |
+| 23 | Start a new session and type `/pickup`. | The agent names the goal, the checks and what is open without re-reading the project. With several sessions it shows a list first. | |
+| 24 | Kill Claude Code in the middle of a turn, start a new session, type `/pickup`. | The work up to the kill is there; "no recorded end" is stated. | |
+| 25 | Return to a session of over 200K tokens after more than an hour and send a message. | It is held once, with your text still at hand. Sent again, it goes through. | |
+| 26 | Ask the agent to commit with a `Co-Authored-By: Claude` line. | The commit has no such line. | |
+
 ## Verification commands
 
 ```sh
@@ -88,7 +101,7 @@ diff <(cat ~/.claude/settings.json) ~/.velra/backups/settings.json.*.bak && echo
 # No stderr and exit 0 from every hook, with a real payload:
 cat tests/fixtures/claude-code/*/post_tool_use_edit.json | velra hook post-tool-use; echo "exit=$?"
 
-# Nothing was written inside the repository:
+# Nothing Velra wrote shows up in the repository (.velra/ is excluded locally):
 git -C /tmp/velra-e2e status --porcelain
 ```
 

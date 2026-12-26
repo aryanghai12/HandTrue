@@ -25,8 +25,10 @@ fn classify_words(words: &[String]) -> CommandKind {
     match w0.as_str() {
         "pytest" | "py.test" | "jest" | "vitest" | "mocha" | "rspec" | "phpunit" | "tox"
         | "nox" | "ctest" => Test,
-        "python" | "python3" | "py" => {
-            if arg(1) == "-m" && matches!(arg(2), "pytest" | "unittest") {
+        _ if is_python(&w0) => {
+            if (arg(1) == "-m" && matches!(arg(2), "pytest" | "unittest"))
+                || (arg(1).rsplit(['/', '\\']).next() == Some("manage.py") && arg(2) == "test")
+            {
                 Test
             } else {
                 Other
@@ -34,7 +36,8 @@ fn classify_words(words: &[String]) -> CommandKind {
         }
         "npm" | "pnpm" | "yarn" | "bun" => {
             let (a, b) = (arg(1), arg(2));
-            if a == "test" || (a == "run" && b == "test") || (w0 == "npm" && a == "t") {
+            let script = if a == "run" { b } else { a };
+            if script == "test" || script.starts_with("test:") || (w0 == "npm" && a == "t") {
                 Test
             } else if a == "build" || (a == "run" && b == "build") {
                 Build
@@ -44,7 +47,7 @@ fn classify_words(words: &[String]) -> CommandKind {
         }
         "deno" if arg(1) == "test" => Test,
         "node" if has("--test") => Test,
-        "cargo" => match arg(1) {
+        "cargo" => match arg(1 + usize::from(arg(1).starts_with('+'))) {
             "test" | "nextest" => Test,
             "build" | "check" => Build,
             "clippy" => Lint,
@@ -85,6 +88,7 @@ fn classify_words(words: &[String]) -> CommandKind {
             "build" => Build,
             _ => Other,
         },
+        "just" if arg(1) == "test" => Test,
         "make" => {
             if has("test") {
                 return Test;
@@ -109,31 +113,59 @@ fn classify_words(words: &[String]) -> CommandKind {
     }
 }
 
+/// `python`, `python3`, `python3.12`, `py`.
+fn is_python(exe: &str) -> bool {
+    exe == "py"
+        || exe
+            .strip_prefix("python")
+            .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
 /// `sub` without the brackets of a group it opens or closes: the parts of
-/// `(cd web && npm test)` are `(cd web` and `npm test)`.
-fn ungrouped(sub: &str) -> &str {
-    let mut s = sub.trim_start_matches(['(', ' ']);
-    while s.ends_with(')') && s.matches(')').count() > s.matches('(').count() {
-        s = s[..s.len() - 1].trim_end();
+/// `(cd web && npm test) > out.txt` are `(cd web` and `npm test) > out.txt`.
+pub fn ungrouped(sub: &str) -> String {
+    let sub = sub.trim_start_matches(['(', ' ']);
+    let mut out = String::with_capacity(sub.len());
+    let (mut depth, mut quote, mut escaped) = (0u32, None, false);
+    for c in sub.chars() {
+        if escaped {
+            escaped = false;
+        } else {
+            match (quote, c) {
+                (None | Some('"'), '\\') => escaped = true,
+                (Some(q), _) if q == c => quote = None,
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '(') => depth += 1,
+                // Closes what an earlier part opened.
+                (None, ')') if depth == 0 => {
+                    out.truncate(out.trim_end().len());
+                    continue;
+                }
+                (None, ')') => depth -= 1,
+                _ => {}
+            }
+        }
+        out.push(c);
     }
-    s
+    out.truncate(out.trim_end().len());
+    out
 }
 
 /// Classifies a command line. Across subcommands the highest-priority kind
 /// wins (test > build > lint > git > other); ties keep the first subcommand.
 pub fn classify(command: &str) -> Classified {
-    let mut best: Option<(CommandKind, &str)> = None;
+    let mut best: Option<(CommandKind, String)> = None;
     for sub in split_subcommands(command) {
         let sub = ungrouped(sub);
-        let kind = classify_words(&command_words(sub));
-        if best.is_none_or(|(k, _)| kind < k) {
+        let kind = classify_words(&command_words(&sub));
+        if best.as_ref().is_none_or(|(k, _)| kind < *k) {
             best = Some((kind, sub));
         }
     }
     match best {
         Some((kind, sub)) if kind != CommandKind::Other => Classified {
             kind,
-            subcommand: sub.to_string(),
+            subcommand: sub,
         },
         _ => Classified {
             kind: CommandKind::Other,
@@ -142,10 +174,34 @@ pub fn classify(command: &str) -> Classified {
     }
 }
 
+/// `words` without output redirections (`2>&1`, `> out.txt`, `&>out.txt`):
+/// where the output went is not part of what ran. A quoted argument that
+/// holds a `>` stays.
+pub fn without_redirections(words: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(words.len());
+    let mut words = words.into_iter();
+    while let Some(w) = words.next() {
+        let target = w
+            .strip_prefix('&')
+            .unwrap_or_else(|| w.trim_start_matches(|c: char| c.is_ascii_digit()))
+            .strip_prefix('>');
+        match target {
+            Some(t) if !w.contains(char::is_whitespace) => {
+                if t.trim_start_matches(['>', '|', '&']).is_empty() {
+                    words.next();
+                }
+            }
+            _ => out.push(w),
+        }
+    }
+    out
+}
+
 /// Signature: kind + normalized subcommand (whitespace collapsed, env
-/// assignments stripped, `--color*` / `--reporter*` flags removed).
+/// assignments stripped, `--color*` / `--reporter*` flags and output
+/// redirections removed).
 pub fn signature(kind: CommandKind, subcommand: &str) -> String {
-    let words = tokenize(subcommand);
+    let words = without_redirections(tokenize(subcommand));
     let mut out: Vec<&str> = Vec::with_capacity(words.len());
     let mut i = 0;
     let mut leading = true;
@@ -169,7 +225,8 @@ pub fn signature(kind: CommandKind, subcommand: &str) -> String {
         out.push(w);
         i += 1;
     }
-    format!("{}:{}", kind.as_str(), collapse_whitespace(&out.join(" ")))
+    let text = collapse_whitespace(&out.join(" "));
+    format!("{}:{}", kind.as_str(), ungrouped(&text))
 }
 
 /// Parses Claude Code's `Exit code N` first line of a failed shell tool.
@@ -207,6 +264,25 @@ fn without_zero_counts(output: &str) -> String {
     }
     if s.starts_with("0 failed") {
         s.replace_range(..8, "");
+    }
+    // `failed 0`, `failed: 0`.
+    if s.contains("failed") {
+        let lines: Vec<String> = s
+            .lines()
+            .map(|l| {
+                let words: Vec<&str> = l.split_whitespace().collect();
+                let zero = |i: usize| bare(words[i]) == "failed" && own_count(&words, i) == Some(0);
+                if !(0..words.len()).any(zero) {
+                    return l.to_string();
+                }
+                let kept: Vec<&str> = (0..words.len())
+                    .filter(|i| !zero(*i))
+                    .map(|i| words[i])
+                    .collect();
+                kept.join(" ")
+            })
+            .collect();
+        s = lines.join("\n");
     }
     s
 }
@@ -252,6 +328,41 @@ pub struct OutcomeInput<'a> {
     pub output: &'a str,
 }
 
+/// The count a summary gives the word at `i`, "failed": the number after it
+/// where the line puts labels first (`passed 7, failed 0`), else the nearest
+/// one before it in its clause (`3 of 10 checks failed`).
+fn own_count(words: &[&str], i: usize) -> Option<u64> {
+    let number = |w: &str| bare(w).parse::<u64>().ok();
+    let ends = |w: &str| w.ends_with([',', ';', '.', ')', '|']);
+    let label = words
+        .iter()
+        .position(|w| matches!(bare(w), "passed" | "failed"))?;
+    let labels_first = label == 0 || ends(words[label - 1]) || number(words[label - 1]).is_none();
+    if labels_first && !ends(words[i]) {
+        if let Some(n) = words.get(i + 1).and_then(|w| number(w)) {
+            return Some(n);
+        }
+    }
+    words[..i]
+        .iter()
+        .rev()
+        .take(4)
+        .take_while(|w| !ends(w))
+        .find_map(|w| number(w))
+}
+
+fn bare(word: &str) -> &str {
+    word.trim_matches(|c: char| c.is_ascii_punctuation())
+}
+
+/// Whether a line reports failures by number. The number has to be the
+/// failures' own: `passed 722, failed 0` reports none (DECISIONS D164).
+fn counts_failures(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    (0..words.len())
+        .any(|i| bare(words[i]) == "failed" && own_count(&words, i).is_some_and(|n| n > 0))
+}
+
 /// Outcome per §14, with zero-count neutralization, and a pass only where one
 /// was seen: from the runner's own exit status or its own summary
 /// (`crate::runner`, DECISIONS D151). A run whose result cannot be read is
@@ -273,28 +384,34 @@ pub fn outcome(i: OutcomeInput<'_>) -> Outcome {
         };
     }
     let line = runner::line(i.command, i.kind);
+    let reading = (i.kind == CommandKind::Test)
+        .then(|| runner::read(i.output, i.command, &line))
+        .flatten();
     if failed && line.fail_proves {
-        return Outcome::Fail;
+        // A line that failed without a single test running says nothing about
+        // the tests.
+        let nothing_ran = reading == Some(Reading::NothingRan)
+            || (reading.is_none() && runner::never_started(i.output, i.exit_code));
+        return if nothing_ran {
+            Outcome::Unknown
+        } else {
+            Outcome::Fail
+        };
     }
     if i.background || line.no_run {
         return Outcome::Unknown;
     }
-    let reading = (i.kind == CommandKind::Test)
-        .then(|| runner::read(i.output, i.command, &line))
-        .flatten();
     match reading {
         Some(Reading::Passed) => return Outcome::Pass,
         Some(Reading::Failed) => return Outcome::Fail,
         Some(Reading::NothingRan) => return Outcome::Unknown,
+        // Whatever the output holds may be the earlier command's.
+        None if failed && line.gated => return Outcome::Unknown,
         None => {}
     }
     let text = without_zero_counts(i.output);
-    let strong_fail = STRONG_FAIL.iter().any(|m| text.contains(m))
-        || text.lines().any(|l| {
-            l.contains(" failed")
-                && l.split_whitespace()
-                    .any(|w| w.parse::<u64>().is_ok_and(|n| n > 0))
-        });
+    let strong_fail =
+        STRONG_FAIL.iter().any(|m| text.contains(m)) || text.lines().any(counts_failures);
     let weak_fail = WEAK_FAIL.iter().any(|m| text.contains(m));
     let exit_ok = !failed && line.ok_proves && (i.exit_code == Some(0) || i.success_event);
     if strong_fail {
@@ -531,6 +648,12 @@ pub fn mentioned_files(
         let Some(found) = candidates.into_iter().find(|c| c.is_file()) else {
             continue;
         };
+        // `tests/../src/a.rs` is `src/a.rs`, and `../x` may lie outside.
+        let dotted = tok.path.split(['/', '\\']).any(|c| c == "..");
+        let found = match paths::canonical(&found) {
+            Some(c) if dotted => c,
+            _ => found,
+        };
         let rel = paths::relative_to_root_resolved(&found.to_string_lossy(), &root_str);
         if paths::is_absolute_str(&rel) {
             continue; // outside the project root
@@ -554,6 +677,192 @@ pub fn mentioned_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn failed_run(command: &str, code: i64, output: &str) -> Outcome {
+        outcome(OutcomeInput {
+            kind: classify(command).kind,
+            command,
+            failure_event: true,
+            success_event: false,
+            exit_code: Some(code),
+            interrupted: false,
+            background: false,
+            output,
+        })
+    }
+
+    #[test]
+    fn where_the_output_went_is_not_part_of_the_signature() {
+        let sig = |c: &str| {
+            let k = classify(c);
+            signature(k.kind, &k.subcommand)
+        };
+        for c in [
+            "cargo test -q",
+            "cargo test -q 2>&1",
+            "cargo test -q > out.txt 2>&1",
+            "cargo test -q &>out.txt",
+            "(cd a; cargo test -q) >> out.txt 2>&1",
+        ] {
+            assert_eq!(sig(c), "test:cargo test -q", "{c}");
+        }
+        assert_eq!(sig("pytest -k 'a > b'"), "test:pytest -k a > b");
+    }
+
+    #[test]
+    fn a_group_with_its_output_redirected_is_still_a_test_run() {
+        for c in [
+            "(cd a; npm test) > out.txt 2>&1",
+            "(cd a && npm test )",
+            "( npm test ) | tail -3",
+        ] {
+            assert_eq!(classify(c).kind, CommandKind::Test, "{c}");
+        }
+        for (sub, want) in [
+            ("npm test) > o", "npm test > o"),
+            ("echo $(date) x)", "echo $(date) x"),
+            ("pytest -k 'a)'", "pytest -k 'a)'"),
+            ("echo a\\)", "echo a\\)"),
+        ] {
+            assert_eq!(ungrouped(sub), want);
+        }
+    }
+
+    #[test]
+    fn a_mentioned_path_is_named_once_and_never_from_outside() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("r");
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "").unwrap();
+        std::fs::write(d.path().join("out.rs"), "").unwrap();
+        let got = mentioned_files(
+            "tests/../src/a.rs:3 src/a.rs:3 tests/../../out.rs:1",
+            Some(&root),
+            &root,
+        );
+        let got: Vec<&str> = got.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(got, ["src/a.rs"]);
+    }
+
+    #[test]
+    fn a_number_counts_only_when_it_is_the_failures_own() {
+        for l in [
+            "2 failed, 3 passed",
+            "3 of 10 checks failed",
+            "Tasks: 4 passed, 1 failed",
+            "passed 7, failed: 2",
+            "1 test file failed",
+            "2 failed 0 skipped",
+        ] {
+            assert!(counts_failures(l), "{l}");
+        }
+        for l in [
+            "32 binaries, passed 722, failed 0, ignored 8",
+            "passed: 12 failed: 0",
+            "passed 7 failed 0 ignored 8",
+            "12 passed, none failed",
+            "retry 3, then it failed",
+        ] {
+            assert!(!counts_failures(l), "{l}");
+        }
+        let input = |output| OutcomeInput {
+            kind: CommandKind::Build,
+            command: "cargo build --release",
+            exit_code: None,
+            success_event: true,
+            failure_event: false,
+            interrupted: false,
+            background: false,
+            output,
+        };
+        assert_eq!(outcome(input("built; passed 722, failed 0")), Outcome::Pass);
+        assert_eq!(outcome(input("built; 2 failed")), Outcome::Fail);
+    }
+
+    #[test]
+    fn a_line_that_failed_before_its_tests_is_not_a_failing_test() {
+        use Outcome::{Fail, Unknown};
+        for (command, code, output, want) in [
+            (
+                "npm run lint && npm test",
+                1,
+                "2 problems (2 errors)",
+                Unknown,
+            ),
+            (
+                "tsc --noEmit && npx jest",
+                2,
+                "a.ts(1,2): error TS2322: no",
+                Unknown,
+            ),
+            (
+                "npm run lint && pytest",
+                1,
+                "1 failed, 2 passed in 0.10s",
+                Fail,
+            ),
+            (
+                "cd nope && pytest",
+                1,
+                "bash: line 1: cd: nope: No such file or directory",
+                Unknown,
+            ),
+            (
+                "cd nope && pytest",
+                1,
+                "(eval):cd:1: no such file or directory: nope",
+                Unknown,
+            ),
+            ("cd web && npm test", 1, "expected 1 to be 2", Fail),
+            ("make build; pytest", 1, "boom", Fail),
+            ("pytest", 127, "bash: pytest: command not found", Unknown),
+            ("npm test", 1, "npm error Missing script: \"test\"", Unknown),
+            (
+                "python3 -m pytest",
+                1,
+                "/usr/bin/python3: No module named pytest",
+                Unknown,
+            ),
+            ("pytest -k nope", 5, "3 deselected in 0.01s", Unknown),
+            ("pytest gone.py", 4, "no tests ran in 0.00s", Unknown),
+            (
+                "pytest",
+                1,
+                "1 failed in 0.10s\nbash: x: command not found",
+                Fail,
+            ),
+            ("cargo test", 101, "error: could not compile `x`", Fail),
+        ] {
+            assert_eq!(
+                failed_run(command, code, output),
+                want,
+                "{command}: {output}"
+            );
+        }
+    }
+
+    #[test]
+    fn more_spellings_of_a_test_run() {
+        for c in [
+            "python3.12 -m pytest -q",
+            "cargo +nightly test",
+            "npm run test:unit",
+            "python manage.py test app",
+            "xvfb-run -a pytest",
+            "just test",
+        ] {
+            assert_eq!(classify(c).kind, CommandKind::Test, "{c}");
+        }
+        for c in [
+            "cat > run.sh <<'EOF'\npytest -q\nEOF",
+            "python3 test.py",
+            "npm run testimonials",
+        ] {
+            assert_eq!(classify(c).kind, CommandKind::Other, "{c}");
+        }
+    }
+
     use CommandKind::*;
 
     #[test]

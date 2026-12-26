@@ -21,7 +21,7 @@ for stream in (sys.stdout, sys.stderr):
     if hasattr(stream, 'reconfigure'):
         stream.reconfigure(encoding='utf-8', errors='replace')
 
-exe = os.path.abspath('target/release/velra.exe')
+exe = os.path.abspath('target/release/velra.exe' if os.name == 'nt' else 'target/release/velra')
 root = os.path.join(tempfile.gettempdir(), 'velra-e2e')
 shutil.rmtree(root, ignore_errors=True)
 home, proj, cfg = (os.path.join(root, d) for d in ('home', 'proj', 'claude'))

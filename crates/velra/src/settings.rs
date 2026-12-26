@@ -974,6 +974,115 @@ fn is_velra_json(handler: &JsonValue) -> bool {
     }
 }
 
+/// The setting that turns off Claude Code's own attribution. An empty string
+/// hides the line; the older `includeCoAuthoredBy` is deprecated.
+fn no_attribution() -> JsonValue {
+    json!({ "commit": "", "pr": "" })
+}
+
+/// Adds the attribution setting, unless the file already says anything about
+/// attribution: that is the user's choice, whatever it is (DECISIONS D160).
+/// `None` when nothing was added.
+pub fn add_attribution(text: &str, path: &Path) -> Result<Option<String>> {
+    let parsed = parse(text, path)?;
+    let root = root_object(&parsed, path)?;
+    if prop(root, "attribution").is_some() || prop(root, "includeCoAuthoredBy").is_some() {
+        return Ok(None);
+    }
+    let (indent, newline) = (detect_indent(text), detect_newline(text));
+    let base = line_indent(text, root.range.start);
+    let child = format!("{base}{indent}");
+    let value = render_json(&no_attribution(), &indent, &child, newline);
+    let last = root.properties.last().map(|p| p.range.end);
+    let edit = insert_into_container(
+        text,
+        root.range.start,
+        root.range.end - 1,
+        last,
+        &format!("\"attribution\": {value}"),
+        &child,
+        &base,
+        newline,
+    );
+    Ok(Some(splice(text, vec![edit])))
+}
+
+/// Removes the attribution setting if it is still as [`add_attribution`]
+/// wrote it.
+pub fn remove_attribution(text: &str, path: &Path) -> Result<Option<String>> {
+    let parsed = parse(text, path)?;
+    let root = root_object(&parsed, path)?;
+    let Some(index) = root
+        .properties
+        .iter()
+        .position(|p| p.name.as_str() == "attribution")
+    else {
+        return Ok(None);
+    };
+    let range = root.properties[index].value.range();
+    let value: Option<JsonValue> = serde_json::from_str(&text[range.start..range.end]).ok();
+    if value != Some(no_attribution()) {
+        return Ok(None);
+    }
+    let children: Vec<(usize, usize)> = root
+        .properties
+        .iter()
+        .map(|p| (p.range.start, p.range.end))
+        .collect();
+    let ranges = removal_ranges(text, root.range.start, root.range.end - 1, &children, index);
+    Ok(Some(splice(text, ranges)))
+}
+
+/// Whether the settings in force for `root` ask for attribution by name. The
+/// nearest file that says anything decides, as in Claude Code: local, then
+/// project, then user.
+pub fn attribution_wanted(root: &Path) -> bool {
+    let project = root.join(".claude");
+    let files = [
+        Some(project.join("settings.local.json")),
+        Some(project.join("settings.json")),
+        settings_path(),
+    ];
+    for file in files.into_iter().flatten() {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let Ok(Some(value)) = jsonc_parser::parse_to_serde_value::<Option<JsonValue>>(
+            split_bom(&text).1,
+            &parse_options(),
+        ) else {
+            continue;
+        };
+        if let Some(a) = value.get("attribution") {
+            return ["commit", "pr"]
+                .iter()
+                .any(|k| a[*k].as_str().is_some_and(|s| !s.trim().is_empty()));
+        }
+        if let Some(b) = value
+            .get("includeCoAuthoredBy")
+            .and_then(JsonValue::as_bool)
+        {
+            return b;
+        }
+    }
+    false
+}
+
+/// Parses both texts and verifies everything except Velra handlers -- and,
+/// when `attribution` says this edit is about it, Velra's attribution
+/// setting -- matches.
+fn verify_edit(original: &str, updated: &str, attribution: bool) -> Result<()> {
+    if !attribution {
+        return verify_semantics(original, updated);
+    }
+    let path = Path::new("settings.json");
+    let plain = |t: &str| -> Result<String> {
+        Ok(remove_attribution(t, path)?.unwrap_or_else(|| t.to_string()))
+    };
+    let (a, b) = (plain(original)?, plain(updated)?);
+    verify_semantics(&a, &b)
+}
+
 /// Parses both texts and verifies everything except Velra handlers matches.
 pub fn verify_semantics(original: &str, updated: &str) -> Result<()> {
     let opts = parse_options();
@@ -1032,6 +1141,8 @@ pub struct Outcome {
     pub hooks_existed_before: bool,
     pub disable_all_hooks: bool,
     pub target: PathBuf,
+    /// The attribution setting was added, or removed.
+    pub attribution: bool,
 }
 
 /// A UTF-8 byte order mark. Windows PowerShell 5 (`Out-File -Encoding utf8`,
@@ -1113,8 +1224,9 @@ fn write_change(
     base: &str,
     updated: &str,
     bom: &str,
+    attribution: bool,
 ) -> Result<Option<PathBuf>> {
-    verify_semantics(base, updated)?;
+    verify_edit(base, updated, attribution)?;
     let backup_path = match on_disk {
         Some(original) => Some(backup(home, target, original.as_bytes())?),
         None => None,
@@ -1154,6 +1266,7 @@ pub fn enable(
     home: &Path,
     bin: &str,
     features: &Features,
+    attribution: bool,
     dry_run: bool,
 ) -> Result<Outcome> {
     let target = resolve_target(settings);
@@ -1165,8 +1278,15 @@ pub fn enable(
         } else {
             body.to_string()
         };
-        let (updated, changes) = apply_enable(&base, bin, features, &target)?;
+        let (mut updated, changes) = apply_enable(&base, bin, features, &target)?;
+        let added = match attribution {
+            true => add_attribution(&updated, &target)?,
+            false => None,
+        };
+        let attribution = added.is_some();
+        updated = added.unwrap_or(updated);
         let mut outcome = Outcome {
+            attribution,
             changed: updated != base || missing,
             changes,
             created_file: missing,
@@ -1183,7 +1303,7 @@ pub fn enable(
             return Ok(outcome);
         }
         let on_disk = (!missing).then_some(original.as_str());
-        match write_change(&target, home, on_disk, &base, &updated, bom) {
+        match write_change(&target, home, on_disk, &base, &updated, bom, attribution) {
             Ok(path) => {
                 outcome.backup = path;
                 return Ok(outcome);
@@ -1195,11 +1315,32 @@ pub fn enable(
     Err(SettingsError::Concurrent)
 }
 
+/// Adds or removes the attribution setting alone (`velra set coauthor`).
+/// Whether the file changed.
+pub fn set_attribution(settings: &Path, home: &Path, on: bool) -> Result<bool> {
+    let target = resolve_target(settings);
+    let (original, missing) = read_or_empty(&target)?;
+    let (bom, body) = split_bom(&original);
+    if missing || body.trim().is_empty() {
+        return Ok(false);
+    }
+    let updated = match on {
+        true => add_attribution(body, &target)?,
+        false => remove_attribution(body, &target)?,
+    };
+    let Some(updated) = updated else {
+        return Ok(false);
+    };
+    write_change(&target, home, Some(&original), body, &updated, bom, true)?;
+    Ok(true)
+}
+
 /// `velra disable` (§6.4).
 pub fn disable(
     settings: &Path,
     home: &Path,
     remove_hooks_key: bool,
+    attribution: bool,
     dry_run: bool,
 ) -> Result<Outcome> {
     let target = resolve_target(settings);
@@ -1212,8 +1353,16 @@ pub fn disable(
             });
         }
         let (bom, body) = split_bom(&original);
-        let (updated, changes) = apply_disable(body, remove_hooks_key, &target)?;
+        // Added last, so removed first: that is what restores the bytes.
+        let removed = match attribution {
+            true => remove_attribution(body, &target)?,
+            false => None,
+        };
+        let attribution = removed.is_some();
+        let plain = removed.as_deref().unwrap_or(body);
+        let (updated, changes) = apply_disable(plain, remove_hooks_key, &target)?;
         let mut outcome = Outcome {
+            attribution,
             changed: updated != body,
             changes,
             hooks_existed_before: has_hooks_key(body),
@@ -1227,7 +1376,15 @@ pub fn disable(
         if !outcome.changed {
             return Ok(outcome);
         }
-        match write_change(&target, home, Some(&original), body, &updated, bom) {
+        match write_change(
+            &target,
+            home,
+            Some(&original),
+            body,
+            &updated,
+            bom,
+            attribution,
+        ) {
             Ok(path) => {
                 outcome.backup = path;
                 return Ok(outcome);
@@ -1306,6 +1463,7 @@ mod tests {
             read_earlier,
             &updated,
             "",
+            false,
         )
         .unwrap_err();
         assert!(matches!(err, SettingsError::Concurrent), "{err}");
@@ -1346,7 +1504,7 @@ mod tests {
                     .unwrap();
             }));
         });
-        let outcome = enable(&target, &home, "/bin/velra", &features, false).unwrap();
+        let outcome = enable(&target, &home, "/bin/velra", &features, false, false).unwrap();
         assert!(outcome.changed);
         let text = std::fs::read_to_string(&target).unwrap();
         assert!(
@@ -1364,7 +1522,7 @@ mod tests {
                 std::fs::write(&created, "{\"model\": \"theirs\"}").unwrap();
             }));
         });
-        let err = write_change(&fresh, &home, None, "{}\n", &updated, "").unwrap_err();
+        let err = write_change(&fresh, &home, None, "{}\n", &updated, "", false).unwrap_err();
         assert!(matches!(err, SettingsError::Concurrent), "{err}");
         assert_eq!(
             std::fs::read_to_string(&fresh).unwrap(),

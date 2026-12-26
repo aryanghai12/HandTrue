@@ -121,12 +121,22 @@ pub mod hook_event {
     pub const MALFORMED: &str = "malformed";
     /// Spooled when `pre-compact` could not insert its checkpoint.
     pub const CHECKPOINT_REQUEST: &str = "checkpoint_request";
+    /// The session took over another one's work (`/pickup`); `source` is the
+    /// other session's id.
+    pub const PICKUP: &str = "pickup";
 }
 
 /// Tool classification used by normalization and the reducer.
 pub mod tools {
     pub const EDIT_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
     pub const SHELL_TOOLS: &[&str] = &["Bash", "PowerShell"];
+
+    /// Tools that write the agent's plan or task list (`crate::todo`).
+    pub const TODO_TOOLS: &[&str] = &["TodoWrite", "TaskCreate", "TaskUpdate", "ExitPlanMode"];
+
+    pub fn is_todo(tool: &str) -> bool {
+        TODO_TOOLS.contains(&tool)
+    }
 
     pub fn is_edit(tool: &str) -> bool {
         EDIT_TOOLS.contains(&tool)

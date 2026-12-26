@@ -16,6 +16,7 @@ pub mod limits {
     pub const PAYLOAD: usize = 16 * 1024;
     pub const POST_COMPACT_PAYLOAD: usize = 48 * 1024;
     pub const SUMMARY: usize = 32 * 1024;
+    pub const AGENT_MESSAGE: usize = 1024;
 }
 
 /// A file hash observed by a hook.
@@ -150,6 +151,40 @@ pub struct PathMention {
     pub raw: String,
 }
 
+/// One item of the agent's own task list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Empty in an update that does not rename the item.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// `pending`, `in_progress`, `completed` or `deleted`; empty when an
+    /// update does not change it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+}
+
+/// What one tool call did to the agent's plan or task list
+/// (`crate::todo`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoChange {
+    /// The list as it now is (`TodoWrite`).
+    List(Vec<TodoItem>),
+    /// One item added (`TaskCreate`).
+    Add(TodoItem),
+    /// One item changed (`TaskUpdate`).
+    Update(TodoItem),
+    /// A plan the user accepted (`ExitPlanMode`): its steps.
+    Plan(Vec<String>),
+}
+
+fn lenient_todo<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<TodoChange>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 /// Git-aware observation attached to shell tool events.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitObservation {
@@ -208,6 +243,19 @@ pub struct Payload {
     /// no turn-end state rather than hashing the disk as it is when it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_scan: Option<Vec<FileObservation>>,
+
+    /// The plan and task tools: what the call changed (`crate::todo`). Read
+    /// leniently, like `prompt_facts`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_todo"
+    )]
+    pub todo: Option<TodoChange>,
+    /// Stop: the end of the agent's last message, redacted. Its own words,
+    /// never evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_message: Option<String>,
 
     // SessionStart / SessionEnd / Stop / compaction
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,7 +1,7 @@
 # Product plan: Velra
 
-Status: proposal, version 2, 2026-12-26. Nothing here is built unless it says "exists today".
-Phase 0 is in progress: the four fixes and the test set are written, and app checks remain.
+Status: proposal, version 2, 2026-12-26. Phases 0 and 1 are built; the [build plan](#build-plan) has their results.
+What remains of both is checking the apps by hand. Phase 2 has a benchmark that has not been run. Nothing after it is built.
 "Velra" is used as the working name; see [Names](#names).
 
 ## The product in one line
@@ -305,7 +305,7 @@ Each phase must pass its test before the next one starts.
 | Runs Claude Code itself flagged as hiding a failure | 19: 18 now read as failed, 1 unclear, none passed |
 | Jest | Handled from its documented format. **Not tested with real Jest output** |
 | Hooks in the terminal, VS Code and desktop app | [Documented](https://code.claude.com/docs/en/hooks) for all three |
-| `/pickup` as a skill | Documented for the terminal and desktop app. **Not documented for VS Code** |
+| `/pickup` as a skill | Documented for the terminal and desktop app. Not documented for VS Code, but **it worked there** on 2026-12-26 |
 | How a held message or evidence line looks in each app | **Not tested yet.** Needs a person at each app |
 
 ### Phase 1: Pickup with evidence
@@ -318,8 +318,21 @@ Each phase must pass its test before the next one starts.
 - No AI co-author line in 100 agent commits, and no existing repo hook affected.
 - A new user is never blocked during ordinary coding.
 
+**Results so far:**
+
+| Check | Result |
+|---|---|
+| Test handoffs | 20 of 20 carry the right goal, rules and evidence. Scripted sessions through the real hooks, not live agents |
+| Killed mid-task | 20 of 20 correct, each cut off at a different step |
+| Agent commits | 100 commits in a real Git repository: no AI line, every human co-author kept, the repository's own hooks ran each time |
+| Ordinary coding | Nothing blocked in 60 scripted turns |
+| First real `/pickup` (VS Code) | The handoff arrived, through the skill. It showed four faults no scripted test had, now fixed: [D165 and D166](../DECISIONS.md) |
+| The rest, in the terminal, VS Code and desktop app | **Not tested yet.** Needs a person at each app ([steps 22–26](E2E_CHECKLIST.md#pickup-with-evidence-after-012)) |
+
 ### Phase 2: Measure it, then launch
 - Run the full-task benchmark and publish it, then run the launch test.
+
+**So far:** `bench/continuation/run.py` compares three of the five ways: reopening, Claude Code's summary, and Velra. It has been tested with a stand-in for Claude Code, not run. Still to do: the live run, which costs money, and the arms for claude-mem and super-token-saver.
 
 **Pass:** the [targets below](#how-we-prove-it-works). If the cost target fails, savings are dropped from the message and the product is sold on evidence alone.
 

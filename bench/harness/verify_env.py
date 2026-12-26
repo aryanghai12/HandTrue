@@ -60,7 +60,7 @@ def run(binary, env, *args):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary",
-                    default=str(REPO_ROOT / "target" / "release" / "velra.exe"))
+                    default=str(REPO_ROOT / "target" / "release" / ("velra.exe" if os.name == "nt" else "velra")))
     ap.add_argument("--out", default="bench/results/phase1_environment.json")
     ap.add_argument("--work", default=None)
     args = ap.parse_args()

@@ -36,7 +36,7 @@ pub fn git_dir(root: &Path) -> Option<PathBuf> {
 }
 
 /// The common dir holding refs (differs from `git_dir` for linked worktrees).
-fn common_dir(git_dir: &Path) -> PathBuf {
+pub fn common_dir(git_dir: &Path) -> PathBuf {
     match std::fs::read_to_string(git_dir.join("commondir")) {
         Ok(s) => {
             let p = Path::new(s.trim());

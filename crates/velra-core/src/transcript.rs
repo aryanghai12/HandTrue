@@ -228,6 +228,7 @@ fn user_text(record: &serde_json::Value) -> Option<String> {
             .join(" "),
         _ => return None,
     };
+    let text = crate::prompt::typed_first(&text);
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with("<command-name>") {
         return None;
@@ -291,6 +292,73 @@ pub fn probe_bytes(buf: &[u8]) -> Probe {
     out
 }
 
+/// How much of a transcript's end [`context`] reads.
+pub const TAIL_BYTES: u64 = 1024 * 1024;
+
+/// How large a conversation was, and when it last had an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Context {
+    /// Tokens the last request held, its answer included.
+    pub tokens: u64,
+    pub last_ms: i64,
+}
+
+/// The size of the conversation in `path`, from the usage record of its last
+/// answer. `None` when the end of the file holds none, or when the
+/// conversation was compacted after it and its size is no longer that.
+pub fn context(path: &Path) -> Option<Context> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
+        .ok()?;
+    let mut buf = Vec::new();
+    file.take(TAIL_BYTES).read_to_end(&mut buf).ok()?;
+    context_bytes(&buf)
+}
+
+fn context_bytes(buf: &[u8]) -> Option<Context> {
+    for line in whole_lines(buf).rsplit(|b| *b == b'\n') {
+        let Ok(text) = std::str::from_utf8(line) else {
+            continue;
+        };
+        if !text.contains("\"usage\"") && !text.contains("compact_boundary") {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(text) else {
+            continue;
+        };
+        if record["isSidechain"].as_bool() == Some(true) {
+            continue;
+        }
+        if record["subtype"].as_str() == Some("compact_boundary") {
+            return None;
+        }
+        if record["type"].as_str() != Some("assistant") {
+            continue;
+        }
+        let usage = &record["message"]["usage"];
+        let tokens: u64 = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "output_tokens",
+        ]
+        .iter()
+        .filter_map(|k| usage[*k].as_u64())
+        .sum();
+        // An error the client wrote itself has a usage of zeros.
+        if tokens == 0 {
+            continue;
+        }
+        let last_ms = chrono::DateTime::parse_from_rfc3339(record["timestamp"].as_str()?)
+            .ok()?
+            .timestamp_millis();
+        return Some(Context { tokens, last_ms });
+    }
+    None
+}
+
 /// Lists the transcripts in one project directory, newest first.
 ///
 /// Only `stat` is called here. Titles are probed by the caller, so a caller
@@ -343,6 +411,39 @@ mod tests {
 
     fn line(v: serde_json::Value) -> String {
         format!("{v}\n")
+    }
+
+    #[test]
+    fn context_is_the_last_answer_of_the_main_conversation() {
+        let answer = |tokens: u64, side: bool, ts: &str| {
+            line(serde_json::json!({
+                "type": "assistant", "isSidechain": side, "timestamp": ts,
+                "message": {"usage": {"input_tokens": 2, "cache_read_input_tokens": tokens,
+                    "cache_creation_input_tokens": 3, "output_tokens": 5}}
+            }))
+        };
+        let t = "2026-09-12T10:04:05.000Z";
+        let mut buf = [
+            "half a line".to_string(),
+            "\n".into(),
+            answer(300_000, false, t),
+            answer(9, true, t),
+            line(serde_json::json!({"type": "user", "message": {"content": "the \"usage\" word"}})),
+        ]
+        .concat();
+        assert_eq!(
+            context_bytes(buf.as_bytes()),
+            Some(Context {
+                tokens: 300_010,
+                last_ms: 1_789_207_445_000
+            })
+        );
+        buf.push_str(&line(
+            serde_json::json!({"type": "system", "subtype": "compact_boundary"}),
+        ));
+        assert_eq!(context_bytes(buf.as_bytes()), None);
+        assert_eq!(context_bytes(b""), None);
+        assert_eq!(context(Path::new("/nonexistent/x.jsonl")), None);
     }
 
     #[test]

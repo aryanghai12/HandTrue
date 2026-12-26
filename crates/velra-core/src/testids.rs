@@ -230,11 +230,19 @@ pub fn test_run(command: &str) -> Option<TestRun> {
     if classified.kind != CommandKind::Test {
         return None;
     }
-    let words = command_words(&classified.subcommand);
-    let w0 = exe_basename(words.first()?);
+    let mut words = command_words(&classified.subcommand);
+    let mut w0 = exe_basename(words.first()?);
+    // `cargo +nightly test`, `python3.12 -m pytest`: the same runners.
+    if w0 == "cargo" && words.get(1).is_some_and(|w| w.starts_with('+')) {
+        words.remove(1);
+    }
+    if w0.starts_with("python3.") {
+        w0 = "python3".to_string();
+    }
     let arg = |i: usize| words.get(i).map(String::as_str).unwrap_or("");
     let (runner, start) = match w0.as_str() {
         "python" | "python3" | "py" if arg(1) == "-m" => (arg(2).to_string(), 3),
+        "python" | "python3" | "py" => ("manage.py test".to_string(), 3),
         "py.test" => ("pytest".to_string(), 1),
         "npm" | "pnpm" | "yarn" | "bun" if arg(1) == "run" => (format!("{w0} run {}", arg(2)), 3),
         "npm" | "pnpm" | "yarn" | "bun" | "deno" | "dotnet" | "swift" | "mix" | "rails" | "go" => {

@@ -93,7 +93,7 @@ def main() -> int:
     ap.add_argument("--warmup", type=int, default=25)
     ap.add_argument("--events", type=int, default=100000)
     ap.add_argument("--binary",
-                    default=str(REPO_ROOT / "target" / "release" / "velra.exe"))
+                    default=str(REPO_ROOT / "target" / "release" / ("velra.exe" if os.name == "nt" else "velra")))
     ap.add_argument("--skip-seed", action="store_true")
     args = ap.parse_args()
 

@@ -202,19 +202,28 @@ Every method, PATH setup, upgrades and uninstalling: [docs/INSTALL.md](docs/INST
 ## Quick start
 
 ```bash
-velra enable                # once per machine: register the hooks (your settings file is backed up)
+velra setup                 # once per machine: shows every change, asks once
 velra doctor                # every line ✓, or an explained !
 # work in Claude Code as usual; Velra records in the background
-velra restore               # when you leave a session: stage its state
-claude                      # the next new session in that project starts with it
 ```
+
+In a new session, type `/pickup` to continue earlier work: the goal, your
+rules, what was checked and what changed since, and what is open. See
+[docs/PICKUP.md](docs/PICKUP.md).
+
+`/pickup` is in the current source, not yet in the published 0.1.2. There, run
+`velra restore` when you leave a session, and the next new one starts with its
+state.
 
 ## CLI
 
 | Command | Purpose |
 |---|---|
-| `velra enable [--dry-run]` | register the hooks in your user-level Claude Code settings |
-| `velra disable [--purge] [--yes] [--dry-run]` | remove them; the settings file is restored byte for byte |
+| `velra setup [--yes]` | list everything Velra changes, ask once, set it up |
+| `velra pickup [WHICH] [--list] [--json]` | print what an earlier session left; `/pickup` in Claude Code |
+| `velra set [NAME on\|off] [--here]` | turn one part on or off |
+| `velra enable [--dry-run]` | set up without asking |
+| `velra disable [--purge] [--yes] [--dry-run]` | remove everything; the settings file is restored byte for byte |
 | `velra status [--json]` | enabled, tracking, staged capsule for this workspace; exit 1 if unhealthy |
 | `velra doctor [--json]` | diagnose the installation; exit 1 on a failed check |
 | `velra restore [--session ID] [--list] [--dry-run] [--clear] [--json]` | stage a previous session's state for the next new session |
@@ -253,11 +262,14 @@ Files, hook table and version compatibility: [docs/CONFIGURATION.md](docs/CONFIG
 Enforced by the implementation and checked by tests:
 
 - hooks always exit 0, never write to stderr, and write at most one JSON object;
-- nothing leaves the machine, and nothing is written inside your repository;
+- nothing leaves the machine;
+- inside a repository only `.velra/STATE.md` is written, after Git was told
+  on your machine to ignore it;
 - known secret formats are redacted before anything is persisted;
-- a capsule never exceeds 1,000 estimated tokens or 9,500 characters;
+- a capsule never exceeds 1,000 estimated tokens, a `/pickup` handoff 2,500, and
+  neither 9,500 characters;
 - the same ledger at the same clock renders byte-identical text;
-- only an explicit `velra restore` crosses sessions, only within one workspace;
+- only an explicit `/pickup` or `velra restore` crosses sessions, only within one workspace;
 - a staged capsule is delivered **at most once**, and only to a new session.
 
 "At most once" is exact: if a session start is killed after writing the
@@ -268,7 +280,8 @@ restage it. Every claim, with its test and its limits:
 ## Limitations
 
 - The capsule is a bounded rendering of **recorded operational state**,
-  not the conversation. Assistant reasoning is never captured, and the
+  not the conversation. Assistant reasoning is never captured (of its prose, only up to 1 KB
+  of a turn's last message, for `/pickup`), and the
   budget ladder drops detail (your own wording before exact identifiers).
 - Velra only knows sessions it watched: enable it before the work you want
   to carry.

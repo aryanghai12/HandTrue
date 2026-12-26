@@ -290,7 +290,7 @@ observed rows); the last two targets are `INFERRED`.
 
 What it does **not** contain:
 
-- the assistant's prose or reasoning (not hooked, never recorded);
+- the assistant's prose or reasoning;
 - file contents, beyond short edit excerpts;
 - anything from the transcript;
 - the *reason* behind a reverted edit. Velra records that a file was edited
@@ -349,7 +349,7 @@ Guaranteed and covered by tests:
 - automatic delivery never crosses sessions; only `velra restore` does, for
   the session you named;
 - the hook never blocks or fails a Claude Code session;
-- nothing is written inside your repository.
+- `velra restore` writes nothing inside your repository.
 
 Not guaranteed:
 
