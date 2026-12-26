@@ -1,7 +1,7 @@
 # Product plan: Velra
 
 Status: proposal, version 2, 2026-12-26. Phases 0 and 1 are built; the [build plan](#build-plan) has their results.
-What remains of both is checking the apps by hand. Everything from Phase 2 on is not built unless it says so.
+What remains of both is checking the apps by hand. Phase 2 has a benchmark that has not been run. Nothing after it is built.
 "Velra" is used as the working name; see [Names](#names).
 
 ## The product in one line
@@ -331,6 +331,8 @@ Each phase must pass its test before the next one starts.
 
 ### Phase 2: Measure it, then launch
 - Run the full-task benchmark and publish it, then run the launch test.
+
+**So far:** `bench/continuation/run.py` compares three of the five ways: reopening, Claude Code's summary, and Velra. It has been tested with a stand-in for Claude Code, not run. Still to do: the live run, which costs money, and the arms for claude-mem and super-token-saver.
 
 **Pass:** the [targets below](#how-we-prove-it-works). If the cost target fails, savings are dropped from the message and the product is sold on evidence alone.
 

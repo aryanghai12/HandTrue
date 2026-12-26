@@ -35,7 +35,7 @@ is kept unchanged for provenance and does **not** describe current behaviour.
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | ground rules and the pull-request checklist |
 | [RELEASING.md](RELEASING.md) | maintainer release runbook and published status |
 | [E2E_CHECKLIST.md](E2E_CHECKLIST.md) | the manual pre-release pass against a real Claude Code |
-| [../DECISIONS.md](../DECISIONS.md) | every design decision and deviation, D1–D167 (append-only) |
+| [../DECISIONS.md](../DECISIONS.md) | every design decision and deviation, D1–D168 (append-only) |
 | [../CHANGELOG.md](../CHANGELOG.md) | release notes |
 | [../bench/README.md](../bench/README.md) | the benchmark harness |
 

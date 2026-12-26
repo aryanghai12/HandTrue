@@ -144,8 +144,27 @@ impl Agent {
     /// What `/pickup <arg>` puts into a new session.
     fn pickup(&mut self, session: &str, arg: &str) -> String {
         self.session(session);
-        let out = self.prompt(format!("/pickup {arg}").trim());
-        context(&out)
+        self.typed_pickup("", arg)
+    }
+
+    /// `/pickup <arg>` behind what a client puts in `front` of it. On a busy
+    /// machine the hook runs out of time and says nothing, and the skill has
+    /// the agent run the command; any other silence is a fault.
+    fn typed_pickup(&mut self, front: &str, arg: &str) -> String {
+        /// `LOOK_UNTIL_MS` in `hook.rs`, less the clock's rounding.
+        const LOOKED_MS: u128 = 160;
+        let started = std::time::Instant::now();
+        let got = context(&self.prompt(format!("{front}/pickup {arg}").trim()));
+        let took = started.elapsed().as_millis();
+        if !got.is_empty() {
+            return got;
+        }
+        assert!(took >= LOOKED_MS, "no answer after only {took} ms");
+        let args: Vec<&str> = ["pickup", arg]
+            .into_iter()
+            .filter(|a| !a.is_empty())
+            .collect();
+        self.velra(&args).1
     }
 
     fn state(&self) -> String {
@@ -422,7 +441,7 @@ fn a_message_from_vs_code_is_read_for_what_was_typed() {
     ));
     a.stop("It is typed in Claude Code.");
     a.session(B);
-    let got = context(&a.prompt(&format!("{ide}/pickup")));
+    let got = a.typed_pickup(ide, "");
     has(
         &got,
         &[

@@ -1,11 +1,12 @@
 # Velra benchmarks
 
-Two things live here. One is the current efficacy benchmark; the other is an
+The current efficacy benchmark, the one that will follow it, and an
 archive that is kept working and kept out of the scorecard.
 
 | | What it answers | Runner | Results |
 |---|---|---|---|
 | **v0.1.2 Token-Burn** | Does leaving a large conversation behind and restoring a bounded capsule into a fresh session cost less input — and still do the work correctly? | `bench/tokenburn/run.py` | `--results-root <PATH>`. **Current live evidence: [`results/v0.1.2-requal/`](results/v0.1.2-requal/)** (preregistration 1.1.0, build `51b96cb`). Invalidated 1.0.0 run: `results/v0.1.2/tokenburn/` |
+| **Continuation** (Phase 2 of the [product plan](../docs/PRODUCT_PLAN.md)) | What does it cost to *finish* a task by reopening the old session, by compacting it, or with `/pickup`? | `bench/continuation/run.py` | none yet: it has not been run live |
 | **v0.1.2 release-build checks** | Does the release binary still stage and deliver every declared marker from the live run's recorded source state? What does a hook cost? | `bench/tokenburn/replay.py`, `bench/legacy/run.sh`, `bench/legacy/spawn_floor.py` | [`results/v0.1.2-final/`](results/v0.1.2-final/), offline, not preregistered |
 | **archive** (v0.1, v0.1.1, v0.1.2-hardened) | Historical. Did the capsule change what the agent did *after compaction*? | `bench/legacy/` | `bench/results/` |
 

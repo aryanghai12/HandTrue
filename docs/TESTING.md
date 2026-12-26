@@ -117,7 +117,7 @@ Results for this release tree:
 
 | Platform | How | Result |
 |---|---|---|
-| Linux x64, kernel 7.0 (local) | both cargo suites, clippy, fmt, the Python suites, selftests, preflight and smoke, on this tree | all features 739 passed, 0 failed, 8 ignored; default 723 passed, 0 failed, 8 ignored; pytest 288 passed, 7 skipped; the rest passed |
+| Linux x64, kernel 7.0 (local) | both cargo suites, clippy, fmt, the Python suites, selftests, preflight and smoke, on this tree | all features 745 passed, 0 failed, 8 ignored; default 729 passed, 0 failed, 8 ignored; pytest 294 passed, 7 skipped; the rest passed |
 | Windows 11 x64, `x86_64-pc-windows-gnu` | not run on this tree | **unverified**. The 0.1.2 tree passed the full matrix |
 | macOS | not run on this tree | **unverified**. The last CI run on macOS (`108c70d`, run 36422183210) failed; the Phase 12 fix (D146) has not run on macOS |
 | Windows MSVC, Linux glibc (CI) | not run on this tree | last CI run (`108c70d`): passed. Historical for this tree |
