@@ -1,13 +1,13 @@
 # Architecture
 
-Velra records what a Claude Code session does, through hooks, into a local
+HandTrue records what a Claude Code session does, through hooks, into a local
 SQLite ledger. When a new session asks with `/pickup`, it builds a handoff
 from that ledger and the files on disk. No model is called and nothing uses
 the network.
 
 ```
 Claude Code hook
-  → normalise, redact, cap          velra hook <event>
+  → normalise, redact, cap          handtrue hook <event>
   → events table, or a spool file   when the database is busy
   → reducer                         events in logical order → goal, rules, checks, edits, reverts
   → handoff                         ledger + disk, when /pickup asks
@@ -15,10 +15,10 @@ Claude Code hook
 
 ## Two crates
 
-`velra-core` holds the logic and never talks to Claude Code. `velra` is the
+`handtrue-core` holds the logic and never talks to Claude Code. `handtrue` is the
 binary.
 
-| In `velra-core` | Does |
+| In `handtrue-core` | Does |
 |---|---|
 | `db`, `eventlog`, `spool`, `event` | the ledger: schema v4, forward-only migrations, no-loss appends |
 | `order`, `reducer` | logical event order; events into tables; rebuilding a session when an event arrives late |
@@ -29,10 +29,10 @@ binary.
 | `snapshot`, `handoff`, `todo`, `sessions` | what one session was about; the handoff; the session list |
 | `coauthor`, `redact`, `transcript`, `workspace` | attribution lines; secrets; title and size of a transcript; workspace identity |
 
-| In `velra` | Does |
+| In `handtrue` | Does |
 |---|---|
 | `main`, `hook`, `normalize` | the hook path: straight from `argv`, one JSON object at most, a 250 ms watchdog |
-| `pickup`, `held`, `statefile`, `gitcmd` | `/pickup`; the held message; `.velra/STATE.md`; the one `git log` |
+| `pickup`, `held`, `statefile`, `gitcmd` | `/pickup`; the held message; `.handtrue/STATE.md`; the one `git log` |
 | `cli`, `setup`, `settings`, `options`, `compat`, `home`, `log`, `atomic` | commands, installation, settings edits that keep comments, version gates |
 
 ## Capture
@@ -79,7 +79,7 @@ detail before the goal, the rules and the evidence. `for_state_file` prints the
 same facts for the person.
 
 It reaches the model through `UserPromptSubmit` when the user types `/pickup`.
-Where the hook had no time, the skill has the agent run `velra pickup`.
+Where the hook had no time, the skill has the agent run `handtrue pickup`.
 
 ## Workspaces and sessions
 

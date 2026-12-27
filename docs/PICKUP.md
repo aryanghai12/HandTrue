@@ -34,8 +34,8 @@ used-up limit, because everything was recorded as it happened. The handoff is
 at most 2,500 estimated tokens. When a picked-up session is picked up again,
 the first goal, the rules and the checks are carried along.
 
-`velra pickup` prints the same in a terminal. See
-[CLI](CLI.md#velra-pickup).
+`handtrue pickup` prints the same in a terminal. See
+[CLI](CLI.md#handtrue-pickup).
 
 The handoff holds:
 
@@ -60,7 +60,7 @@ shown, because none of them is a check.
 | ``RAN `npm test` · 14:35 · result unclear`` | the output shows no result that can be relied on |
 | `AGENT SAYS DONE · no check seen` | only the agent's word |
 
-The command is shown as its scope. Velra does not say which part of the work a
+The command is shown as its scope. HandTrue does not say which part of the work a
 check covers. A pass is also marked when tests were skipped, or when fewer ran
 than last time.
 
@@ -74,12 +74,12 @@ When a turn changed code or ran a check, one line follows it. It is shown to
 you and not sent to the model:
 
 ```text
-Velra: test_retry passed 14:31 · ledger.py changed since, not re-checked
+HandTrue: test_retry passed 14:31 · ledger.py changed since, not re-checked
 ```
 
 ## The state file
 
-In a Git repository the same record is kept in `.velra/STATE.md`, for you to
+In a Git repository the same record is kept in `.handtrue/STATE.md`, for you to
 read. Its folder is listed in this clone's `.git/info/exclude`, so it never
 shows up in `git status` or a commit. Edits to it are overwritten. With two
 sessions in one repository, it shows the one that worked last.
@@ -95,32 +95,32 @@ Continuing re-processes all of it. A fresh session with /pickup is usually
 cheaper, unless the work needs most of the old conversation.
 
 Send again to continue here.
-Don't show this again: velra set held-message off
+Don't show this again: handtrue set held-message off
 ```
 
 Commands and scripted runs (`claude -p`, the SDK) are never held.
 
 ## No AI co-author
 
-`velra enable` turns off Claude Code's own attribution line, unless your
+`handtrue enable` turns off Claude Code's own attribution line, unless your
 settings already say something about it. Two checks cover the rest: a commit or
 pull request command that carries such a line is refused with a request to
 leave it out, and a commit that got one anyway is reported to the agent, to
 amend while it is unpushed.
 
-People stay credited, including anyone called Claude. Velra changes no commit
+People stay credited, including anyone called Claude. HandTrue changes no commit
 itself and installs no Git hook.
 
-For a project that requires the line, run `velra set coauthor off --here`, and
+For a project that requires the line, run `handtrue set coauthor off --here`, and
 set `"includeCoAuthoredBy": true` in its `.claude/settings.json`.
 
 ## Turning parts off
 
 ```bash
-velra set                          # list them
-velra set held-message off         # everywhere
-velra set state-file off --here    # in this project
-velra disable                      # everything, and your settings are restored
+handtrue set                          # list them
+handtrue set held-message off         # everywhere
+handtrue set state-file off --here    # in this project
+handtrue disable                      # everything, and your settings are restored
 ```
 
 The names are `coauthor`, `evidence-line`, `held-message`, `state-file` and
@@ -128,8 +128,8 @@ The names are `coauthor`, `evidence-line`, `held-message`, `state-file` and
 asks the agent to keep a short task list for larger work. Nothing waits for
 it.
 
-After an upgrade from 0.1.2, run `velra enable` once. Until then none of this
-runs.
+Coming from Velra, run `handtrue setup` once
+([what it does](INSTALL.md#from-velra)). Until then none of this runs.
 
 ## Limits
 

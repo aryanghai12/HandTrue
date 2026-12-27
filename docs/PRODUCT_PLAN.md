@@ -1,8 +1,8 @@
-# Product plan: Velra
+# Product plan: HandTrue
 
 Status: version 2, 2026-12-26; results updated 2026-12-27. Phases 0 and 1 are built, and the Phase 2 benchmark has passed its targets; the [build plan](#build-plan) has the results.
 What remains is checking the apps by hand, and the launch test. Phases 3 to 5 are not built.
-"Velra" is used as the working name; see [Names](#names).
+It was called Velra until 0.2.0; see [Names](#names).
 
 ## The product in one line
 
@@ -19,7 +19,7 @@ It works quietly from the first minute. It doesn't change how you work, and it n
 5. [The moat](#the-moat)
 6. [What the product does](#what-the-product-does)
 7. [Install](#install)
-8. [Fix first: problems in Velra today](#fix-first-problems-in-velra-today)
+8. [Fix first: problems in HandTrue today](#fix-first-problems-in-handtrue-today)
 9. [Build plan](#build-plan)
 10. [How we prove it works](#how-we-prove-it-works)
 11. [The paid product](#the-paid-product)
@@ -46,7 +46,7 @@ Checked in 51 real Claude Code sessions on the author's machine (184 typed promp
 | 1 | **Going back to an old session is expensive** | 8 returns after a break of over an hour re-processed 2.93M tokens, 367K each on average | Usage-limit issues: [729 reactions, 1,504 comments](https://github.com/anthropics/claude-code/issues/16157) and [546 reactions, 888 comments](https://github.com/anthropics/claude-code/issues/38335) | **Widespread** |
 | 2 | **A new session doesn't know what was done or what is left** | 45 prompts (24%) in 20 sessions asked the agent to continue or recall earlier work | [claude-mem](https://github.com/thedotmack/claude-mem), built for this, has 124K stars | **Widespread** |
 | 3 | **The agent says "done" without a check** | 8 of 23 "done" turns that changed code had no passing check after the last edit | One developer found [65–69% of about 500 claims](https://dev.to/raimondasl/69-of-my-coding-agents-done-claims-werent-here-is-the-gate-i-put-in-front-of-them-lho). Only [6.6% of developers](https://stackoverflow.co/company/press/archive/stack-overflow-annual-developer-survey-ai-trust-conditional/) would trust AI with important decisions | **Widespread** |
-| 4 | **The agent breaks rules you already gave it** | 42 prompts (23%) in 15 sessions restated a limit | [Mandatory rules ignored](https://github.com/anthropics/claude-code/issues/2544). In Velra's own benchmark, plain Claude left the agreed scope in 4 of 4 runs | **Common** |
+| 4 | **The agent breaks rules you already gave it** | 42 prompts (23%) in 15 sessions restated a limit | [Mandatory rules ignored](https://github.com/anthropics/claude-code/issues/2544). In HandTrue's own benchmark, plain Claude left the agreed scope in 4 of 4 runs | **Common** |
 | 5 | **The agent destroys work** | Not measured | A Codex issue about a wrecked server has [3,492 reactions](https://github.com/openai/codex/issues/59060) | **Rare, but severe** |
 | 6 | **The agent adds itself as co-author** | 24 prompts in 14 sessions asked it not to | Issues with [68](https://github.com/anthropics/claude-code/issues/36105), [35](https://github.com/anthropics/claude-code/issues/29999) and [28](https://github.com/anthropics/claude-code/issues/4287) reactions | **Strong for some people** |
 
@@ -103,7 +103,7 @@ This is a model, not a result. It assumes the fresh session does the same work e
 
 > **Others hand the next session a story. We hand it evidence.**
 
-| In the handoff | A model-written summary | Velra |
+| In the handoff | A model-written summary | HandTrue |
 |---|---|---|
 | Retry fix | "Fixed the retry bug" | `test_retry` failed 14:02, passed 14:31. No files changed since |
 | Test suite | "All tests pass" | Full `pytest` run passed 14:40. `ledger.py` changed since |
@@ -188,12 +188,12 @@ The product never says "proven" or "done". It says what ran, what it covered, th
 **The daily touchpoint** is one line for you when the agent finishes coding. It isn't sent to the model, so it costs no tokens:
 
 ```text
-Velra: test_retry passed 14:31 · ledger.py changed since, not re-checked
+HandTrue: test_retry passed 14:31 · ledger.py changed since, not re-checked
 ```
 
 ### 3. A state file that writes itself
 
-The state is kept in `.velra/STATE.md`. It is excluded on your machine only, so it never appears in your commits.
+The state is kept in `.handtrue/STATE.md`. It is excluded on your machine only, so it never appears in your commits.
 
 ```markdown
 # Payment retries
@@ -220,13 +220,13 @@ Tried and reverted: keeping keys in a module-level cache (14:20)
 | **Suggest** (default) | The agent is asked at the start to write a short plan for larger work. Nothing is blocked |
 | **Strict** (you turn it on) | Changes beyond two edits or one file wait until a plan exists |
 
-Strict isn't the default because it would have interrupted **19 of 25** coding turns in the author's sessions. When a handoff has little under "Open", Velra explains why and mentions strict mode once.
+Strict isn't the default because it would have interrupted **19 of 25** coding turns in the author's sessions. When a handoff has little under "Open", HandTrue explains why and mentions strict mode once.
 
 ### 4. Rules that hold
 
 - When you type "never touch the billing folder", it asks once whether to keep that as a rule. Only confirmed rules are ever enforced.
 - Rules a program can check are **blocked**. Others, like "write clean code", are passed on as **reminders** and labelled so.
-- Confirmation matters: about 9 of 25 sampled "rules" from Velra's current detector were ordinary task instructions.
+- Confirmation matters: about 9 of 25 sampled "rules" from HandTrue's current detector were ordinary task instructions.
 
 ### 5. No AI co-author, without touching your Git setup
 
@@ -235,7 +235,7 @@ Strict isn't the default because it would have interrupted **19 of 25** coding t
 | The agent's own setting | On | Turns off attribution at the source |
 | Check before the agent commits or opens a PR | On | Stops that one command and asks the agent to remove the line |
 | Check after the agent commits | On | If a line slipped through and isn't pushed, asks the agent to amend it |
-| Git hook | **Off. You choose it** | Also covers tools that Velra can't watch |
+| Git hook | **Off. You choose it** | Also covers tools that HandTrue can't watch |
 
 The first three cover every repository where a supported agent runs, with nothing to configure and **no Git hooks**. Human co-authors are never removed, and commits are never rewritten behind your back.
 
@@ -255,7 +255,7 @@ Before a destructive local command, affected files are saved. Claude Code's rewi
 ## Install
 
 ```bash
-npx velra
+npx handtrue
 ```
 
 One screen lists every change, and you confirm once. One command removes everything and restores your settings.
@@ -268,7 +268,7 @@ One screen lists every change, and you confirm once. One command removes everyth
 
 **Where "no setup" stops:** Codex makes you [approve new hooks yourself](https://developers.openai.com/codex/hooks). Cloud agents and commits made on github.com never touch your machine.
 
-## Fix first: problems in Velra today
+## Fix first: problems in HandTrue today
 
 An evidence product can't ship on top of these. All four were found on the author's machine. **All four are now fixed on `main`, not yet released.**
 
@@ -279,11 +279,11 @@ An evidence product can't ship on top of these. All four were found on the autho
 | **Events are lost** | 3 hook timeouts were logged since November | Fixed for tool results, prompts and turn ends: a basic record is saved before slow work |
 | **Docs are out of date** | The README said 0.1.2 was unpublished, but it has been out since 2026-10-07 | Fixed |
 
-**What Velra already does well** and will be reused: event recording, secret redaction, file hashes, revert detection, one-time delivery, and a large test suite.
+**What HandTrue already does well** and will be reused: event recording, secret redaction, file hashes, revert detection, one-time delivery, and a large test suite.
 
 **Promises that change**, each needing an entry in `DECISIONS.md`: a locally excluded state folder inside the repo, limited blocking, and a handoff limit of 2,500 tokens instead of 1,000.
 
-**Promises that stay:** local only, no model calls, no telemetry, and a Velra failure never stops your work.
+**Promises that stay:** local only, no model calls, no telemetry, and a HandTrue failure never stops your work.
 
 ## Build plan
 
@@ -361,7 +361,7 @@ The work left over was small, so the share saved is smaller on longer work. Stil
 
 ## How we prove it works
 
-**The benchmark.** One unfinished task is continued five ways: reopening the old session, Claude Code's summary, claude-mem, super-token-saver, and Velra. Cost is counted **until the task is finished**, never for the first request alone. Losses are published.
+**The benchmark.** One unfinished task is continued five ways: reopening the old session, Claude Code's summary, claude-mem, super-token-saver, and HandTrue. Cost is counted **until the task is finished**, never for the first request alone. Losses are published.
 
 | Measure | Target |
 |---|---|
@@ -370,7 +370,7 @@ The work left over was small, so the share saved is smaller on longer work. Stil
 | Tokens re-read after pickup | Under 60K |
 | "Passed" shown when the check didn't pass | Zero in the test set, under 1 in 1,000 in real use |
 
-**The launch test:** 20 outside developers for three weeks. They report the numbers themselves, because Velra sends none.
+**The launch test:** 20 outside developers for three weeks. They report the numbers themselves, because HandTrue sends none.
 
 | Question | Continue if | Stop or rethink if |
 |---|---|---|
@@ -391,7 +391,7 @@ The local tool stays free. Shared rules and a co-author check are not worth payi
 
 **This isn't an empty market.** Entire restores sessions from a branch, and agent-trace comments on pull requests. The difference would be:
 
-| | Entire | agent-trace | Velra for teams |
+| | Entire | agent-trace | HandTrue for teams |
 |---|---|---|---|
 | What a teammate receives | The saved session | A review report | A short, checked state to continue from |
 | Shares the full conversation | Yes, on the Git remote | Its recorded traces must be on the branch | Never |
@@ -425,17 +425,20 @@ The local tool stays free. Shared rules and a co-author check are not worth payi
 
 ## Names
 
-The name shouldn't delay anything. **Build as Velra through Phase 1, and decide before the public launch.**
+**Decided on 2026-12-27: HandTrue.** Until 0.2.0 the product was called Velra.
+The name says both halves: a *hand*off, and only what is *true*.
 
 | Name | For | Against |
 |---|---|---|
-| **ProofCarry** (leaning) | Describes the product: evidence carried between sessions. Easier to say aloud | `.com` is registered but shows only a placeholder page. `.ai` is taken. A small GitHub project uses the name |
-| **KnownDone** | Free everywhere checked, including `.com` | Sounds like a task list. It also promises "done", which this product refuses to claim |
-| **StateHeld** | Free on every registry checked, plus `.com` and `.dev` | Says nothing about evidence |
+| **HandTrue** (chosen) | Free on npm, crates.io, PyPI, Homebrew, Docker Hub, GitHub and GitLab, and as `.com`, `.dev`, `.ai` and `.io`, on the day it was chosen | Needs its tagline the first time |
+| **StateHeld** | As free | Says nothing about evidence. Close to a pending trademark, HOLD STATE |
+| **MemHeld** | As free | Sounds like a memory tool, which this is not |
+| **ProofCarry** | Describes the product | `.com` and `.ai` are taken. "Proof" is the word this plan rules out |
+| **KnownDone** | Free everywhere checked | Promises "done", which this product refuses to claim |
+| Anything with "Baton" | A handoff | Several session-handoff tools for coding agents already use it |
 
-ProofCarry is free on npm, crates.io, PyPI, Homebrew and Docker Hub, and as a GitHub account name. `proofcarry.dev` is unregistered.
-
-**How to decide:** say each name to 10 developers and ask what they think it does. If ProofCarry wins, ask the price of the `.com` first. Then do a proper trademark search.
+Still open: a proper trademark search, and the names on X, LinkedIn, Product Hunt
+and the VS Code Marketplace.
 
 ## Decisions behind version 2
 
@@ -447,9 +450,9 @@ An outside review challenged version 1. Each point was tested where possible.
 | Blocking for a plan fights "no setup" | Correct. It would interrupt 19 of 25 coding turns, even with small fixes exempt | Suggest by default, strict by choice |
 | Global Git hooks are risky | Correct, and worse than described: they also fail in Husky-style repos | Three layers without Git hooks. The hook is optional |
 | First-request savings flatter the result | Partly. The modelled saving falls from 77% to 37–45% over the remaining work, then disappears with heavy re-reading | Use full-task cost only, and set a re-reading target |
-| "Proven" creates false confidence | Correct. Velra's own records contain 40 unsupported passes | Remove the word. Show scope, time and changes |
+| "Proven" creates false confidence | Correct. HandTrue's own records contain 40 unsupported passes | Remove the word. Show scope, time and changes |
 | Paid team rules don't match the moat | Correct, but the suggested alternatives already have competitors | Team handoff, tested with paying teams first |
-| ProofCarry fits better than KnownDone | Reasonable | Leaning ProofCarry, decided at launch |
+| ProofCarry fits better than KnownDone | Reasonable | Neither: [HandTrue](#names) |
 | Cold returns happen several times a day | **Not supported.** About 2.5 pickup moments a week | Measure it first, and build daily value elsewhere |
 | Hashes and test exit codes are enough | **Not supported.** 301 of 320 checks were piped or chained | Read real test summaries, and allow "unclear" |
 
@@ -461,7 +464,7 @@ An outside review challenged version 1. Each point was tested where possible.
 - "Piped or chained" means the reported exit code may not be the check's own.
 - A "coding turn" is one request in which the agent edited code files with its edit tools.
 - An "expensive return" is over an hour idle, after which more than half the context was written again.
-- "Unsupported passes" were counted in Velra's own database by looking for a recognised pass summary in the stored output. Stored output is limited in size, so a few may have had one that was cut off.
+- "Unsupported passes" were counted in HandTrue's own database by looking for a recognised pass summary in the stored output. Stored output is limited in size, so a few may have had one that was cut off.
 
 **The cost model** uses [Anthropic's prices](https://platform.claude.com/docs/en/about-claude/pricing) for Opus 5.5 and 5.6: $8 per million tokens written to the one-hour cache, $0.20 read, $20 output. It assumes a 75K-token starting context with 22K cached, a 2,500-token handoff, and 8 to 60 extra calls for re-reading. One long return makes up a large part of the total. Without it, the saving is 53% at 25K tokens and 42% at 60K.
 

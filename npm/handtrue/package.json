@@ -1,0 +1,23 @@
+{
+  "name": "handtrue",
+  "version": "0.3.0",
+  "description": "Move your work to a fresh Claude Code session, with evidence of what was done, what was checked and what is still open",
+  "keywords": ["claude-code", "coding-agents", "continuation", "hooks", "cli", "developer-tools"],
+  "homepage": "https://github.com/aryanghai12/handtrue#readme",
+  "bugs": {
+    "url": "https://github.com/aryanghai12/handtrue/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aryanghai12/handtrue.git",
+    "directory": "npm/handtrue"
+  },
+  "license": "MIT",
+  "bin": {
+    "handtrue": "bin/handtrue.js"
+  },
+  "files": ["bin/handtrue.js", "README.md"],
+  "engines": {
+    "node": ">=16"
+  }
+}

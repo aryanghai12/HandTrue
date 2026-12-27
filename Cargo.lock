@@ -403,6 +403,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "handtrue"
+version = "0.3.0"
+dependencies = [
+ "assert_cmd",
+ "blake3",
+ "clap",
+ "handtrue-core",
+ "insta",
+ "jsonc-parser",
+ "proptest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "similar 3.2.0",
+ "tempfile",
+]
+
+[[package]]
+name = "handtrue-core"
+version = "0.3.0"
+dependencies = [
+ "aho-corasick",
+ "blake3",
+ "chrono",
+ "ignore",
+ "proptest",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1000,40 +1034,6 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
-
-[[package]]
-name = "velra"
-version = "0.2.0"
-dependencies = [
- "assert_cmd",
- "blake3",
- "clap",
- "insta",
- "jsonc-parser",
- "proptest",
- "rusqlite",
- "serde",
- "serde_json",
- "similar 3.2.0",
- "tempfile",
- "velra-core",
-]
-
-[[package]]
-name = "velra-core"
-version = "0.2.0"
-dependencies = [
- "aho-corasick",
- "blake3",
- "chrono",
- "ignore",
- "proptest",
- "regex",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
-]
 
 [[package]]
 name = "wait-timeout"

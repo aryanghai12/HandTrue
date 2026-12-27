@@ -1,12 +1,12 @@
 # Security and privacy
 
-Velra is local-first. It has no accounts, no telemetry and no API keys, and
+HandTrue is local-first. It has no accounts, no telemetry and no API keys, and
 makes **no network requests at runtime**. The only network access in the
 project is an installer or the npm launcher downloading a release archive
 from GitHub and checking its SHA-256.
 
-This page lists what Velra stores, what it protects against, and what it
-does not. It makes no general claim that Velra is "secure".
+This page lists what HandTrue stores, what it protects against, and what it
+does not. It makes no general claim that HandTrue is "secure".
 
 - [Reporting a vulnerability](#reporting-a-vulnerability)
 - [Persistence surfaces](#persistence-surfaces)
@@ -26,32 +26,32 @@ does not. It makes no general claim that Velra is "secure".
 ## Reporting a vulnerability
 
 Open a **private security advisory** on the GitHub repository rather than a
-public issue. Include the Velra version (`velra --version`), your platform
+public issue. Include the HandTrue version (`handtrue --version`), your platform
 and a reproduction. We aim to acknowledge within 72 hours.
 
 ## Persistence surfaces
 
-Everything Velra writes is under `$VELRA_HOME` (default `~/.velra`,
-`%USERPROFILE%\.velra` on Windows), plus the `/pickup` skill and one edit to
-your Claude Code settings file, and `.velra/STATE.md` in Git repositories. On POSIX the directory is created `0700` and files `0600`
+Everything HandTrue writes is under `$HANDTRUE_HOME` (default `~/.handtrue`,
+`%USERPROFILE%\.handtrue` on Windows), plus the `/pickup` skill and one edit to
+your Claude Code settings file, and `.handtrue/STATE.md` in Git repositories. On POSIX the directory is created `0700` and files `0600`
 (`security::state_files_are_private_on_posix`). On Windows the files take
-the default permissions of your user profile; Velra sets no ACLs of its own.
+the default permissions of your user profile; HandTrue sets no ACLs of its own.
 
 | Path | Contents |
 |---|---|
-| `velra.db` (+ `-wal`, `-shm`) | the redacted event log and derived task state (SQLite) |
+| `handtrue.db` (+ `-wal`, `-shm`) | the redacted event log and derived task state (SQLite) |
 | `spool/` | redacted events written while the database was busy |
-| `logs/errors.log`, `logs/debug.log` | internal errors and refusals; per-hook timing only with `VELRA_LOG=debug` |
+| `logs/errors.log`, `logs/debug.log` | internal errors and refusals; per-hook timing only with `HANDTRUE_LOG=debug` |
 | `backups/` | copies of your Claude Code settings file, taken before each edit |
 | `state.json`, `options.json`, `disabled` | what `enable` did; which parts are off; the kill switch |
 | `state-files/` | which repositories hold a state file |
-| `velra.db.corrupt-*` | a database moved aside because SQLite reported it corrupt |
+| `handtrue.db.corrupt-*` | a database moved aside because SQLite reported it corrupt |
 
-Inside a repository Velra writes only `.velra/STATE.md`, a redacted summary of
-the current work, and only once `.velra/` is in that clone's
+Inside a repository HandTrue writes only `.handtrue/STATE.md`, a redacted summary of
+the current work, and only once `.handtrue/` is in that clone's
 `.git/info/exclude`, so that Git leaves it out of every commit. It takes the
-default permissions of the repository. `velra set state-file off` turns it off
-and removes it. Velra never touches project-level `.claude/settings*.json`. In
+default permissions of the repository. `handtrue set state-file off` turns it off
+and removes it. HandTrue never touches project-level `.claude/settings*.json`. In
 your user-level settings file it edits only its own handlers, and adds an empty
 `attribution` setting when there is none.
 
@@ -74,12 +74,12 @@ Per hook event, redacted and then size-capped (a whole event is at most
   it says is done and comes next;
 - **lifecycle facts**: session start and end.
 
-Velra does not store whole files (only hashes), does not record the
+HandTrue does not store whole files (only hashes), does not record the
 assistant's other replies or its reasoning, and does not call any model.
 
 ## Transcripts
 
-Velra reads Claude Code's transcripts in two places and stores nothing from
+HandTrue reads Claude Code's transcripts in two places and stores nothing from
 them: up to 256 KiB from the start of a listed session's transcript, for its
 title, and the last 1 MiB of the current one, to see whether a returning
 session is large and cold.
@@ -88,7 +88,7 @@ session is large and cold.
 
 Every string is redacted before it is written anywhere, the spool
 included.
-Matches become `[REDACTED:<kind>]`. The detectors (`crates/velra-core/src/redact.rs`):
+Matches become `[REDACTED:<kind>]`. The detectors (`crates/handtrue-core/src/redact.rs`):
 
 | Kind | Matches |
 |---|---|
@@ -116,7 +116,7 @@ that none reaches the database, the spool, a handoff or any printed output
 
 ## What crosses from one session to another
 
-Only a `/pickup` (or `velra pickup`) you ask for hands one session's work to
+Only a `/pickup` (or `handtrue pickup`) you ask for hands one session's work to
 another, and only within the same workspace. The handoff quotes your prompts
 and rules and names files and tests, so anything you typed in the earlier
 session can reach the new one. It is redacted again before it is printed.
@@ -134,19 +134,19 @@ session can reach the new one. It is redacted again before it is printed.
   unpushed messages, from an absolute directory on `PATH` and with signature
   display and file-system monitors off, for at most 120 ms.
 - **Settings edits** preserve comments, key order and a byte order mark,
-  take a backup first, and replace the file atomically. `velra disable`
-  restores it byte for byte when Velra's hooks were the only ones added.
+  take a backup first, and replace the file atomically. `handtrue disable`
+  restores it byte for byte when HandTrue's hooks were the only ones added.
 - **Atomic writes** (settings, backups, the state file, spool files) use a
   temp file in the same directory, fsync and rename.
 
 ## Diagnostics
 
 `logs/errors.log` is always on and records errors and refusals, with file
-paths and session ids. `logs/debug.log` exists only with `VELRA_LOG=debug`
+paths and session ids. `logs/debug.log` exists only with `HANDTRUE_LOG=debug`
 and records per-hook timing. Every log line is
 redacted before it is written (D124). Log lines are meant for identifiers,
 paths, errors and timings, not prompt text, but an error or panic message
-can quote a value it was handling. `velra pickup` prints your prompts.
+can quote a value it was handling. `handtrue pickup` prints your prompts.
 Review any of these before you paste them into a bug report.
 
 ## Fail-open design
@@ -154,18 +154,18 @@ Review any of these before you paste them into a bug report.
 Hooks always exit 0, never write to stderr, and write at most one JSON
 object. A 250 ms watchdog bounds how long a synchronous hook can hold Claude
 Code up. A locked, corrupt, read-only or missing database never surfaces as
-a Claude Code error. The trade-off: a problem shows up as Velra *not doing
+a Claude Code error. The trade-off: a problem shows up as HandTrue *not doing
 something*, recorded in `errors.log`, never as a visible failure.
 
 ## Residual risks
 
 - **Redaction is pattern matching.** A secret in an unusual format can pass
   through into the database or a handoff. If you work
-  with such secrets, run that session with `VELRA_DISABLE=1`.
+  with such secrets, run that session with `HANDTRUE_DISABLE=1`.
 - **Prompts travel.** Whatever you type into a prompt can be carried into
   a later session in that workspace by a pickup.
 - **Local access.** The database is a plain file. Anyone
-  who can read your user account's files can read them. Velra does not
+  who can read your user account's files can read them. HandTrue does not
   encrypt at rest.
 - **Windows permissions** follow your profile's defaults, not an explicit
   private ACL.
@@ -173,19 +173,20 @@ something*, recorded in `errors.log`, never as a visible failure.
   can, in a narrow window, have a save overwritten by `enable`/`disable`
   (D143). The backup taken first is the recovery.
 - **Claude Code interfaces.** Hook payloads and transcripts are not a
-  stable public interface; Velra parses them tolerantly and fails open.
+  stable public interface; HandTrue parses them tolerantly and fails open.
 
 ## Turning it off and purging
 
 ```sh
-VELRA_DISABLE=1 claude       # one session, no database access at all
-touch ~/.velra/disabled      # every session, until you delete the file
-velra disable                # remove the hooks from Claude Code settings
-velra disable --purge        # also delete ~/.velra, keeping backups/
-rm -rf ~/.velra              # delete everything, backups included
+HANDTRUE_DISABLE=1 claude       # one session, no database access at all
+touch ~/.handtrue/disabled      # every session, until you delete the file
+handtrue disable                # remove the hooks from Claude Code settings
+handtrue disable --purge        # also delete ~/.handtrue, keeping backups/
+rm -rf ~/.handtrue              # delete everything, backups included
+rm -rf ~/.velra                 # and the copy from before the rename, if there is one
 ```
 
 ## Supported versions
 
-Security fixes land on the latest release. At the time of writing that is
-0.1.2.
+Security fixes land on the latest release. Releases up to 0.2.0 are named Velra
+and get none: move to HandTrue.

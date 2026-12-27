@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # What a hook costs: enforces the budgets below with hyperfine.
 #
-#   cargo build --release -p velra && bash bench/latency.sh
+#   cargo build --release -p handtrue && bash bench/latency.sh
 #
 # Measures full process wall time (spawn → exit) against a database
 # pre-populated with 100,000 events, and fails when a p50/p99 budget is missed.
-# Results go to target/latency/ unless VELRA_BENCH_RESULTS names another
+# Results go to target/latency/ unless HANDTRUE_BENCH_RESULTS names another
 # directory.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/target/release/velra"
-[ -f "$BIN" ] || BIN="$ROOT/target/release/velra.exe"
-[ -f "$BIN" ] || { echo "build the release binary first: cargo build --release -p velra"; exit 1; }
+BIN="$ROOT/target/release/handtrue"
+[ -f "$BIN" ] || BIN="$ROOT/target/release/handtrue.exe"
+[ -f "$BIN" ] || { echo "build the release binary first: cargo build --release -p handtrue"; exit 1; }
 
 PY_BIN="$(command -v python3 || command -v python || true)"
 [ -n "$PY_BIN" ] || { echo "python3 is required to build the payloads and read the results"; exit 1; }
@@ -26,20 +26,20 @@ else
   echo "      not gate on them. For CI-grade numbers: cargo install hyperfine."
 fi
 
-RESULTS="${VELRA_BENCH_RESULTS:-$ROOT/target/latency}"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/velra-bench.XXXXXX")"
-export VELRA_HOME="$WORK/home"
+RESULTS="${HANDTRUE_BENCH_RESULTS:-$ROOT/target/latency}"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/handtrue-bench.XXXXXX")"
+export HANDTRUE_HOME="$WORK/home"
 export CLAUDE_PROJECT_DIR="$WORK/project"
 export TZ=UTC
-mkdir -p "$RESULTS" "$VELRA_HOME" "$CLAUDE_PROJECT_DIR"
+mkdir -p "$RESULTS" "$HANDTRUE_HOME" "$CLAUDE_PROJECT_DIR"
 trap 'rm -rf "$WORK"' EXIT
 
-WARMUP="${VELRA_BENCH_WARMUP:-20}"
-RUNS="${VELRA_BENCH_RUNS:-500}"
-SEED_EVENTS="${VELRA_BENCH_EVENTS:-100000}"
+WARMUP="${HANDTRUE_BENCH_WARMUP:-20}"
+RUNS="${HANDTRUE_BENCH_RUNS:-500}"
+SEED_EVENTS="${HANDTRUE_BENCH_EVENTS:-100000}"
 
-echo "Seeding $SEED_EVENTS events into $VELRA_HOME ..."
-cargo run --release --quiet -p velra --example seed -- "$VELRA_HOME" "$SEED_EVENTS" "$CLAUDE_PROJECT_DIR"
+echo "Seeding $SEED_EVENTS events into $HANDTRUE_HOME ..."
+cargo run --release --quiet -p handtrue --example seed -- "$HANDTRUE_HOME" "$SEED_EVENTS" "$CLAUDE_PROJECT_DIR"
 
 # ---------------------------------------------------------------- payloads
 "$PY_BIN" - "$WORK" "$CLAUDE_PROJECT_DIR" <<'PY'
@@ -160,10 +160,10 @@ echo
 echo "Results written to $RESULTS"
 if [ -s "$failures" ]; then
   echo "Over budget:"; cat "$failures"
-  if [ "$RUNNER" = hyperfine ] || [ "${VELRA_BENCH_STRICT:-0}" = 1 ]; then
+  if [ "$RUNNER" = hyperfine ] || [ "${HANDTRUE_BENCH_STRICT:-0}" = 1 ]; then
     exit 1
   fi
-  echo "(built-in timer: reported, not enforced. Set VELRA_BENCH_STRICT=1 to gate.)"
+  echo "(built-in timer: reported, not enforced. Set HANDTRUE_BENCH_STRICT=1 to gate.)"
   exit 0
 fi
 echo "All budgets met."

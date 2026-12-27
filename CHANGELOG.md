@@ -1,10 +1,33 @@
 # Changelog
 
-All notable changes to Velra are documented here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Velra adheres to
+All notable changes to HandTrue are documented here. Up to 0.2.0 it was called
+Velra, and the entries keep the names of their time. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and HandTrue adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.3.0] — 2026-12-27
+
+**Velra is now HandTrue.** Install `handtrue` and run `handtrue setup` once. It
+takes over from Velra and keeps your record.
+([docs/INSTALL.md](docs/INSTALL.md#from-velra))
+
+### Changed
+
+- The command, the npm package, the crates (`handtrue`, `handtrue-core`), the
+  release archives, `~/.handtrue`, `.handtrue/STATE.md` and the `HANDTRUE_`
+  variables have the new name. There is no `velra` command any more. (D175)
+- `handtrue status --json` has a new field, `velra_handlers`.
+
+### Added
+
+- `handtrue setup` and `handtrue enable` take over from Velra: its record and
+  your choices are copied, its hooks and skill are replaced where they are, and
+  its state files are removed from your repositories. `~/.velra` is left as it
+  is. If anything stands in the way, Velra stays set up. (D175)
+- `status` and `doctor` say when Velra's hooks are still registered.
+- `VELRA_DISABLE=1` still stops every hook.
 
 ## [0.2.0] — 2026-12-27
 

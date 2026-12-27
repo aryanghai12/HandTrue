@@ -3,7 +3,7 @@
 | | Asks | Run |
 |---|---|---|
 | `continuation/` | What does it cost to *finish* a task after leaving a session, and is the result right? | below |
-| `latency.sh` | What does a hook cost, against 100,000 recorded events? | `cargo build --release -p velra && bash bench/latency.sh` |
+| `latency.sh` | What does a hook cost, against 100,000 recorded events? | `cargo build --release -p handtrue && bash bench/latency.sh` |
 
 ## Continuation
 
@@ -21,7 +21,7 @@ untouched tree are what they claim.
 
 ```bash
 python bench/continuation/run.py --check          # what a live run needs; spends nothing
-VELRA_ALLOW_LIVE_BENCHMARK=1 python bench/continuation/run.py --live \\
+HANDTRUE_ALLOW_LIVE_BENCHMARK=1 python bench/continuation/run.py --live \\
     --results bench/results/<name>                # one task, three replicates
 python -m pytest bench/tests -q                   # the whole pipeline with a stand-in for Claude Code
 ```

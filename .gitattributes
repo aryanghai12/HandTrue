@@ -4,7 +4,7 @@
 *.sh    text eol=lf
 *.bash  text eol=lf
 install/install.sh text eol=lf
-npm/velra/bin/velra.js text eol=lf
+npm/handtrue/bin/handtrue.js text eol=lf
 
 # PowerShell is happy with either, but keep the repo consistent.
 *.ps1   text eol=crlf

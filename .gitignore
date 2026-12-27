@@ -14,15 +14,16 @@
 # npm wrapper: ignore binaries dropped into bin/ for a vendored/offline build,
 # but never the launcher source itself - it is the package's entry point.
 /npm/**/bin/*
-!/npm/velra/bin/velra.js
+!/npm/handtrue/bin/handtrue.js
 /npm/**/node_modules/
 /npm/**/*.tgz
 
-# Velra's own state file, where the clone's exclude file does not list it.
+# HandTrue's own state file, where the clone's exclude file does not list it.
+/.handtrue/
 /.velra/
 
-# Local databases. Velra's own state lives in ~/.velra, but a stray trial or a
-# manual `VELRA_HOME=. velra enable` can drop one in the tree.
+# Local databases. HandTrue's own state lives in ~/.handtrue, but a stray trial or a
+# manual `HANDTRUE_HOME=. handtrue enable` can drop one in the tree.
 *.db
 *.db-journal
 *.db-wal
@@ -41,7 +42,7 @@
 *.log
 
 # Credentials and key material. Nothing here is tracked and nothing should be:
-# Velra's redaction treats these paths as sensitive at runtime too (§J2).
+# HandTrue's redaction treats these paths as sensitive at runtime too (§J2).
 .env
 .env.*
 *.pem

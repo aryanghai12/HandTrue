@@ -1,41 +1,41 @@
 #!/bin/sh
-# Velra installer for macOS and Linux.
+# HandTrue installer for macOS and Linux.
 #
-#   curl -LsSf https://raw.githubusercontent.com/aryanghai12/velra/main/install/install.sh | sh
-#   curl -LsSf https://raw.githubusercontent.com/aryanghai12/velra/main/install/install.sh | sh -s -- --enable
+#   curl -LsSf https://raw.githubusercontent.com/aryanghai12/handtrue/main/install/install.sh | sh
+#   curl -LsSf https://raw.githubusercontent.com/aryanghai12/handtrue/main/install/install.sh | sh -s -- --enable
 #
 # Environment:
-#   VELRA_VERSION          version to install (default: latest release)
-#   VELRA_HOME             install root (default: $HOME/.velra)
-#   VELRA_NO_MODIFY_PATH=1 do not touch shell rc files
-#   VELRA_DOWNLOAD_BASE    archive source: an https:// base URL or a local
+#   HANDTRUE_VERSION          version to install (default: latest release)
+#   HANDTRUE_HOME             install root (default: $HOME/.handtrue)
+#   HANDTRUE_NO_MODIFY_PATH=1 do not touch shell rc files
+#   HANDTRUE_DOWNLOAD_BASE    archive source: an https:// base URL or a local
 #                          directory (used by tests)
 #
 # No sudo. No admin. Nothing runs unless you pass --enable.
 
 set -eu
 
-REPO="${VELRA_REPO:-aryanghai12/velra}"
-RELEASES="${VELRA_DOWNLOAD_BASE:-https://github.com/${REPO}/releases}"
-INSTALL_ROOT="${VELRA_HOME:-$HOME/.velra}"
+REPO="${HANDTRUE_REPO:-aryanghai12/handtrue}"
+RELEASES="${HANDTRUE_DOWNLOAD_BASE:-https://github.com/${REPO}/releases}"
+INSTALL_ROOT="${HANDTRUE_HOME:-$HOME/.handtrue}"
 BIN_DIR="$INSTALL_ROOT/bin"
 RUN_ENABLE=0
 
 for arg in "$@"; do
   case "$arg" in
     --enable) RUN_ENABLE=1 ;;
-    --no-modify-path) VELRA_NO_MODIFY_PATH=1 ;;
+    --no-modify-path) HANDTRUE_NO_MODIFY_PATH=1 ;;
     -h|--help)
       sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
-    *) echo "velra: unknown option: $arg" >&2; exit 1 ;;
+    *) echo "handtrue: unknown option: $arg" >&2; exit 1 ;;
   esac
 done
 
 say() { printf '%s\n' "$*"; }
 err() { printf '%s\n' "$*" >&2; exit 1; }
-need() { command -v "$1" >/dev/null 2>&1 || err "velra: required command not found: $1"; }
+need() { command -v "$1" >/dev/null 2>&1 || err "handtrue: required command not found: $1"; }
 
 detect_target() {
   os="$(uname -s)"
@@ -45,17 +45,17 @@ detect_target() {
       case "$arch" in
         arm64|aarch64) echo "aarch64-apple-darwin" ;;
         x86_64) echo "x86_64-apple-darwin" ;;
-        *) err "velra: unsupported macOS architecture: $arch" ;;
+        *) err "handtrue: unsupported macOS architecture: $arch" ;;
       esac
       ;;
     Linux)
       case "$arch" in
         x86_64|amd64) echo "x86_64-unknown-linux-musl" ;;
         aarch64|arm64) echo "aarch64-unknown-linux-musl" ;;
-        *) err "velra: unsupported Linux architecture: $arch" ;;
+        *) err "handtrue: unsupported Linux architecture: $arch" ;;
       esac
       ;;
-    *) err "velra: unsupported operating system: $os (Windows users: use install.ps1)" ;;
+    *) err "handtrue: unsupported operating system: $os (Windows users: use install.ps1)" ;;
   esac
 }
 
@@ -68,7 +68,7 @@ fetch() {
       elif command -v wget >/dev/null 2>&1; then
         wget -qO "$2" "$1"
       else
-        err "velra: need curl or wget to download"
+        err "handtrue: need curl or wget to download"
       fi
       ;;
     *) cp "$1" "$2" ;;
@@ -81,7 +81,7 @@ sha256_of() {
   elif command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | awk '{print $1}'
   else
-    err "velra: need sha256sum or shasum to verify the download"
+    err "handtrue: need sha256sum or shasum to verify the download"
   fi
 }
 
@@ -89,8 +89,8 @@ need tar
 need mktemp
 
 TARGET="$(detect_target)"
-VERSION="${VELRA_VERSION:-latest}"
-ARCHIVE="velra-${TARGET}.tar.gz"
+VERSION="${HANDTRUE_VERSION:-latest}"
+ARCHIVE="handtrue-${TARGET}.tar.gz"
 
 if [ "$VERSION" = "latest" ]; then
   BASE="$RELEASES/latest/download"
@@ -102,49 +102,49 @@ case "$RELEASES" in
   *) BASE="$RELEASES" ;;   # local directory (tests)
 esac
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/velra-install.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/handtrue-install.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
-say "Downloading velra ($TARGET)..."
-fetch "$BASE/$ARCHIVE" "$TMP/$ARCHIVE" || err "velra: download failed: $BASE/$ARCHIVE"
-fetch "$BASE/$ARCHIVE.sha256" "$TMP/$ARCHIVE.sha256" || err "velra: checksum download failed: $BASE/$ARCHIVE.sha256"
+say "Downloading handtrue ($TARGET)..."
+fetch "$BASE/$ARCHIVE" "$TMP/$ARCHIVE" || err "handtrue: download failed: $BASE/$ARCHIVE"
+fetch "$BASE/$ARCHIVE.sha256" "$TMP/$ARCHIVE.sha256" || err "handtrue: checksum download failed: $BASE/$ARCHIVE.sha256"
 
 EXPECTED="$(awk '{print $1}' < "$TMP/$ARCHIVE.sha256" | tr -d '\r')"
 ACTUAL="$(sha256_of "$TMP/$ARCHIVE")"
 if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
-  err "velra: checksum mismatch for $ARCHIVE
+  err "handtrue: checksum mismatch for $ARCHIVE
   expected: $EXPECTED
   actual:   $ACTUAL
 Refusing to install. The download may be corrupt or tampered with."
 fi
 
-tar -xzf "$TMP/$ARCHIVE" -C "$TMP" || err "velra: could not extract $ARCHIVE"
-BIN="$(find "$TMP" -type f -name velra -perm -u+x 2>/dev/null | head -n 1)"
-[ -n "$BIN" ] || BIN="$(find "$TMP" -type f -name velra | head -n 1)"
-[ -n "$BIN" ] || err "velra: archive did not contain a velra binary"
+tar -xzf "$TMP/$ARCHIVE" -C "$TMP" || err "handtrue: could not extract $ARCHIVE"
+BIN="$(find "$TMP" -type f -name handtrue -perm -u+x 2>/dev/null | head -n 1)"
+[ -n "$BIN" ] || BIN="$(find "$TMP" -type f -name handtrue | head -n 1)"
+[ -n "$BIN" ] || err "handtrue: archive did not contain a handtrue binary"
 
 mkdir -p "$BIN_DIR"
 chmod 700 "$INSTALL_ROOT" 2>/dev/null || true
 # Atomic replace: write next to the target, then rename over it.
-cp "$BIN" "$BIN_DIR/velra.new"
-chmod 755 "$BIN_DIR/velra.new"
-mv -f "$BIN_DIR/velra.new" "$BIN_DIR/velra"
+cp "$BIN" "$BIN_DIR/handtrue.new"
+chmod 755 "$BIN_DIR/handtrue.new"
+mv -f "$BIN_DIR/handtrue.new" "$BIN_DIR/handtrue"
 
-VERSION_OUT="$("$BIN_DIR/velra" --version 2>/dev/null || echo "velra")"
+VERSION_OUT="$("$BIN_DIR/handtrue" --version 2>/dev/null || echo "handtrue")"
 INSTALLED_VERSION="$(printf '%s' "$VERSION_OUT" | awk '{print $2}')"
 
 add_path_line() {
   rc="$1"
   line="$2"
   [ -f "$rc" ] || return 1
-  if grep -Fq '# added by velra' "$rc" 2>/dev/null; then
+  if grep -Fq '# added by handtrue' "$rc" 2>/dev/null; then
     return 0
   fi
-  printf '\n%s # added by velra\n' "$line" >> "$rc"
+  printf '\n%s # added by handtrue\n' "$line" >> "$rc"
   say "  Added $BIN_DIR to PATH in $rc"
 }
 
-if [ "${VELRA_NO_MODIFY_PATH:-0}" != "1" ]; then
+if [ "${HANDTRUE_NO_MODIFY_PATH:-0}" != "1" ]; then
   case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *)
@@ -164,13 +164,13 @@ if [ "${VELRA_NO_MODIFY_PATH:-0}" != "1" ]; then
 fi
 
 if [ "$RUN_ENABLE" = "1" ]; then
-  "$BIN_DIR/velra" enable || err 'velra: `velra enable` failed'
+  "$BIN_DIR/handtrue" enable || err 'handtrue: `handtrue enable` failed'
 fi
 
 say ""
-say "✓ velra ${INSTALLED_VERSION} installed to $BIN_DIR/velra"
+say "✓ handtrue ${INSTALLED_VERSION} installed to $BIN_DIR/handtrue"
 if [ "$RUN_ENABLE" = "1" ]; then
   say "Next: keep coding, and type /pickup in a new session to continue."
 else
-  say "Next: velra enable"
+  say "Next: handtrue enable"
 fi
