@@ -536,7 +536,7 @@ fn cmd_pickup(which: &str, list: bool, json: bool) -> i32 {
         return no_database(json, &home);
     }
     // Remarks go to stderr: stdout is the handoff an agent reads.
-    let opened = Db::open(&home::db_path(&home), Role::Cli).and_then(|db| catch_up(&home, db));
+    let opened = open_told(&home).and_then(|db| catch_up(&home, db));
     let mut db = match opened {
         Ok(db) => db,
         Err(e) => {
@@ -981,10 +981,27 @@ fn read_installed() -> Installed {
 }
 
 fn open_db(home: &Path) -> Option<Db> {
-    let path = home::db_path(home);
-    path.exists()
-        .then(|| Db::open(&path, Role::Cli).ok())
+    home::db_path(home)
+        .exists()
+        .then(|| open_told(home).ok())
         .flatten()
+}
+
+/// Opens the database. One that does not open for damage is replaced by the
+/// opening itself, and whoever ran the command is told.
+fn open_told(home: &Path) -> Result<Db, DbError> {
+    let db = Db::open(&home::db_path(home), Role::Cli)?;
+    if let Some(to) = &db.rotated_corrupt {
+        remark(true, moved_aside(to));
+    }
+    Ok(db)
+}
+
+fn moved_aside(to: &Path) -> String {
+    format!(
+        "The database was damaged. It was moved to {}, and a new one was started.",
+        to.display()
+    )
 }
 
 /// Folds in what is recorded. A database that turns out to be damaged is moved
@@ -1002,13 +1019,7 @@ fn catch_up(home: &Path, mut db: Db) -> Result<Db, DbError> {
     drop(db);
     let path = home::db_path(home);
     if let Some(to) = Db::replace_damaged(&path, Role::Cli, corrupt)? {
-        remark(
-            true,
-            format!(
-                "The database was damaged. It was moved to {}, and a new one was started.",
-                to.display()
-            ),
-        );
+        remark(true, moved_aside(&to));
     }
     let mut db = Db::open(&path, Role::Cli)?;
     reducer::reduce_all(&mut db.conn, Some(&spool))?;
@@ -1037,7 +1048,7 @@ fn cmd_status(json: bool) -> i32 {
     // cannot complete -- means every hook is a no-op that spools; status is
     // not healthy then, whatever the settings say (DECISIONS D118).
     let (db, mut database_error) = if home::db_path(&home).exists() {
-        match Db::open(&home::db_path(&home), Role::Cli) {
+        match open_told(&home) {
             Ok(db) => (Some(db), None),
             Err(e) => (None, Some(e.to_string())),
         }
@@ -1329,7 +1340,7 @@ fn cmd_doctor(json: bool) -> i32 {
 
     let db_path = home::db_path(&home);
     if db_path.exists() {
-        match Db::open(&db_path, Role::Cli) {
+        match open_told(&home) {
             Ok(db) => {
                 if let Some(what) = handtrue_core::db::damage(&db.conn) {
                     checks.push(Check::Fail(format!(

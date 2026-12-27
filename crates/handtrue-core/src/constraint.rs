@@ -281,10 +281,11 @@ fn sentences(prompt: &str) -> Vec<&str> {
 /// the same answer as trying the lists in turn, which searched each sentence
 /// once per cue and dominated the hook's cost on a long prompt.
 fn cue_for(lower: &str, quoted: &[bool]) -> Option<(&'static str, ConstraintKind)> {
-    use aho_corasick::{AhoCorasick, MatchKind};
+    use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
     use std::sync::OnceLock;
-    static CUES: OnceLock<(AhoCorasick, Vec<(&'static str, ConstraintKind)>)> = OnceLock::new();
-    let (ac, table) = CUES.get_or_init(|| {
+    type Cues = (AhoCorasick, Vec<(&'static str, ConstraintKind)>, Vec<usize>);
+    static CUES: OnceLock<Cues> = OnceLock::new();
+    let (ac, table, owner) = CUES.get_or_init(|| {
         let table: Vec<(&'static str, ConstraintKind)> = LABELS
             .iter()
             .map(|c| (*c, ConstraintKind::Labelled))
@@ -300,19 +301,28 @@ fn cue_for(lower: &str, quoted: &[bool]) -> Option<(&'static str, ConstraintKind
             )
             .chain(REJECTIONS.iter().map(|c| (*c, ConstraintKind::Labelled)))
             .collect();
-        // Keyboards and word processors write `don\u{2019}t`. The second half
-        // of the patterns is the first with that apostrophe.
-        let spelled = table.iter().map(|(c, _)| c.to_string());
-        let curly = table.iter().map(|(c, _)| c.replace('\'', "\u{2019}"));
+        // Keyboards and word processors write `don\u{2019}t`: each cue with
+        // an apostrophe is a second pattern, after all the plain ones.
+        let mut patterns: Vec<String> = table.iter().map(|(c, _)| c.to_string()).collect();
+        let mut owner: Vec<usize> = (0..table.len()).collect();
+        for (i, (cue, _)) in table.iter().enumerate() {
+            if cue.contains('\'') {
+                patterns.push(cue.replace('\'', "\u{2019}"));
+                owner.push(i);
+            }
+        }
+        // Built in every hook process, for one short text: the default, a
+        // DFA, took longer to build than everything it was used for.
         let ac = AhoCorasick::builder()
             .match_kind(MatchKind::Standard)
-            .build(spelled.chain(curly))
+            .kind(Some(AhoCorasickKind::ContiguousNFA))
+            .build(patterns)
             .expect("static cue patterns are valid");
-        (ac, table)
+        (ac, table, owner)
     });
     ac.find_overlapping_iter(lower)
         .filter(|m| !quoted[m.start()])
-        .map(|m| m.pattern().as_usize() % table.len())
+        .map(|m| owner[m.pattern().as_usize()])
         .min()
         .map(|i| table[i])
 }

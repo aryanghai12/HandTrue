@@ -44,8 +44,8 @@ or `NO_COLOR` is set. `--json` output is pretty-printed JSON on stdout in
 ASCII (other characters as `\u` escapes, so a shell that decodes output
 with its console code page reads the same values), and stdout carries
 nothing else: a failure is `{"error": "<message>"}` with exit **1**, and a
-warning that does not stop the command (`Could not catch up the reducer: …`)
-goes to stderr. A usage error (an unknown flag) exits **2** with clap's
+warning that does not stop the command (`Could not catch up the reducer: …`,
+`The database was damaged. …`) goes to stderr. A usage error (an unknown flag) exits **2** with clap's
 message on stderr. A reader that closes stdout early (`handtrue doctor | head -1`)
 ends the output quietly; the command keeps its own exit status.
 
@@ -106,6 +106,7 @@ Options:
 |---|---|---|
 | one earlier session, or `WHICH` names one | its handoff, a `<HANDTRUE_PICKUP>` block of at most 2,500 estimated tokens | 0 |
 | several, and no `WHICH` | the numbered list | 0 |
+| `WHICH` is neither a number nor like a session id | taken as words for the agent, as after `/pickup`; the output is as without `WHICH` | 0 |
 | nothing recorded here | `No earlier work is recorded for <root>.` | 0 |
 | the database was damaged | `! The database was damaged. It was moved to …, and a new one was started.`, then as above | 0 |
 | `WHICH` names no session, more than one, or one of another project | `✗ Nothing was picked up: <reason>.` | 1 |

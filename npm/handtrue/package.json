@@ -1,6 +1,6 @@
 {
   "name": "handtrue",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Move your work to a fresh Claude Code session, with evidence of what was done, what was checked and what is still open",
   "keywords": ["claude-code", "coding-agents", "continuation", "hooks", "cli", "developer-tools"],
   "homepage": "https://github.com/aryanghai12/handtrue#readme",

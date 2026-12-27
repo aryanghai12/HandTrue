@@ -7,8 +7,10 @@ Velra, and the entries keep the names of their time. The format follows
 
 ## [Unreleased]
 
-Every source file and every promise in the documentation was checked against
-what the product does.
+## [0.3.1] — 2026-12-28
+
+What came out of reading every source file and holding the documentation
+against the release binary.
 
 ### Fixed
 
@@ -32,6 +34,8 @@ what the product does.
 - A co-author line in a message file is found when the file is attached to the
   flag (`git commit -Fmsg.txt`).
 - `handtrue disable --purge` succeeds when there is nothing to delete.
+- Hooks start a little faster: 0.4 ms less for each prompt. The latency check had
+  measured events that were not written; a hook takes about 4 ms. (D183)
 - `handtrue --version` names the right commit when installed from crates.io.
 
 ### Added

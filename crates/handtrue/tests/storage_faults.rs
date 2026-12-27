@@ -900,6 +900,22 @@ fn the_commands_say_a_database_is_damaged() {
     assert_eq!(count(&env.open_db(), "SELECT COUNT(*) FROM events"), 1);
 }
 
+/// One damaged so that it does not open is replaced by the first command that
+/// needs it, `status` and `doctor` included, and that command says so.
+#[test]
+fn a_command_that_replaces_a_database_says_so() {
+    for args in [vec!["status"], vec!["doctor"], vec!["pickup", "--list"]] {
+        let env = Env::new();
+        std::fs::write(env.db_path(), [0x42; 8192]).unwrap();
+        let out = env.cmd().args(&args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(err.contains("The database was damaged"), "{args:?}: {err}");
+        assert_eq!(moved_aside(&env), 1);
+        let again = env.cmd().args(&args).output().unwrap();
+        assert!(again.stderr.is_empty(), "{args:?}");
+    }
+}
+
 /// `handtrue pickup` on a database it may not use says that, not that there
 /// is none.
 #[test]

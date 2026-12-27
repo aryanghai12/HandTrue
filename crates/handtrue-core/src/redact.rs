@@ -2,7 +2,7 @@
 //! detectors, then only the regexes whose literals hit are compiled (lazily,
 //! once per process) and applied.
 
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind, MatchKind};
 use regex::{Captures, Regex};
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -227,6 +227,9 @@ fn prefilter() -> &'static Prefilter {
         let ac = AhoCorasickBuilder::new()
             .ascii_case_insensitive(true)
             .match_kind(MatchKind::Standard)
+            // A DFA, the default, searches faster and takes far longer to
+            // build, which every hook process does.
+            .kind(Some(AhoCorasickKind::ContiguousNFA))
             .build(&lits)
             .expect("static redaction literals are valid");
         Prefilter { ac, owner }
