@@ -10,16 +10,35 @@ on:
         required: false
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    # Before anything is built: the tag, the crates, npm, Homebrew and the
+    # changelog name the same version.
+    name: one version everywhere
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.tag }}
+        run: python3 ci/versions.py ${TAG:+--tag "$TAG"}
+
+  ci:
+    name: CI
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: ${{ matrix.target }}
+    needs: version
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -40,7 +59,7 @@ jobs:
           - target: aarch64-pc-windows-msvc
             os: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -58,13 +77,23 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.zigbuild }}" = "true" ]; then
-            cargo zigbuild --release --target ${{ matrix.target }} -p velra
+            cargo zigbuild --release --locked --target ${{ matrix.target }} -p velra
           else
-            cargo build --release --target ${{ matrix.target }} -p velra
+            cargo build --release --locked --target ${{ matrix.target }} -p velra
           fi
         env:
           # Static CRT on Windows so the binary has zero runtime prerequisites.
           RUSTFLAGS: ${{ startsWith(matrix.target, 'x86_64-pc-windows') && '-C target-feature=+crt-static' || (startsWith(matrix.target, 'aarch64-pc-windows') && '-C target-feature=+crt-static' || '') }}
+
+      - name: It runs, and is the version it says
+        # Where the runner can start it.
+        if: contains(fromJSON('["x86_64-unknown-linux-musl", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]'), matrix.target)
+        shell: bash
+        run: |
+          want="$(python3 ci/versions.py 2>/dev/null || python ci/versions.py)"
+          got="$("target/${{ matrix.target }}/release/velra" --version)"
+          echo "$got"
+          [ "$(echo "$got" | awk '{print $2}')" = "${want%% *}" ]
 
       - name: Package
         id: package
@@ -95,23 +124,25 @@ jobs:
           cat "$archive.sha256"
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/${{ steps.package.outputs.archive }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: velra-${{ matrix.target }}
           path: dist/*
 
   publish:
     name: publish release
-    needs: build
+    needs: [ci, build]
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Collect archives and checksum file
@@ -120,10 +151,10 @@ jobs:
           mkdir -p dist
           find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.sha256' \) -exec cp {} dist/ \;
           cd dist
-          cat *.sha256 > sha256.sum
+          cat ./*.sha256 > sha256.sum
           ls -la
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true

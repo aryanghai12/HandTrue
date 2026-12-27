@@ -9,8 +9,8 @@ keeps the installers, the npm launcher and `cargo binstall` consistent.
 is on `main` since removes commands and moves the database to schema v4, so it
 needs a new minor version.
 
-Open before publishing it: CI green on macOS and Windows, and
-[`E2E_CHECKLIST.md`](E2E_CHECKLIST.md) on a real Claude Code.
+Open before publishing it: [`E2E_CHECKLIST.md`](E2E_CHECKLIST.md) on a real
+Claude Code.
 
 ## What depends on what
 
@@ -40,49 +40,50 @@ Open before publishing it: CI green on macOS and Windows, and
 
 ## Order
 
-The agreed sequence: benchmark evidence → docs/release preparation →
-**package/artifact publication** → final validation → merge to `main` → final
-tag.
+A version can be published once per channel and never replaced, so everything
+is checked before the first one.
 
-Because the GitHub release is created by a tag push, the artifact step and
-the tag step are coupled. Pick one of these deliberately:
+```bash
+git switch -c release/<version>
+python ci/versions.py --set <version>     # crates, npm, Homebrew and changelog
+cargo check                               # nothing else should change
+```
 
-- **A. Tag-driven (what the workflow supports).** Merge, tag `v<version>` on the
-  merged commit, and let `release.yml` publish the six archives. Then publish
-  npm and crates.io, update Homebrew, and validate. The tag comes before
-  npm/crates.io, not after.
-- **B. Artifacts before the tag.** Run `release.yml` by `workflow_dispatch`
-  (dry run) to build the archives, then create the GitHub release and upload
-  the archives, `.sha256` files and `sha256.sum` by hand. Doing that creates
-  the tag unless you use a draft release. A draft is invisible to
-  `releases/latest` and to `releases/download/v0.1.2/…` for anonymous
-  clients, so the installers and npm cannot be validated against it until
-  it is published.
+1. Merge that through a pull request, with `CI ok` green.
+2. Tag the merge commit. This publishes the GitHub release:
 
-Either way, never move or recreate an existing tag.
+   ```bash
+   git switch main && git pull
+   git tag -a v<version> -m "Velra <version>" && git push origin v<version>
+   gh run watch
+   ```
 
-## Checklist
+   `release.yml` stops unless the tag, every file and the changelog name the
+   same version, and publishes only when CI passed on that commit and all six
+   builds are done.
+3. crates.io, `velra-core` first because `velra` needs it there:
 
-Before publishing:
+   ```bash
+   cargo login
+   cargo publish -p velra-core && cargo publish -p velra
+   ```
 
-- [ ] `cargo fmt --all -- --check`, `cargo clippy … -D warnings`, `cargo test --workspace --all-features` green on the release commit (CI on all three OSes)
-- [ ] `python -m pytest bench/tests -q`, `python scripts/smoke.py` green
-- [ ] `velra --version` from a release build reports `<version>` and the release commit
-- [ ] `cargo publish --dry-run -p velra-core` succeeds
-- [ ] `npm pack --dry-run` in `npm/velra` lists only `bin/velra.js`, `README.md`, `package.json`
-- [ ] [`docs/E2E_CHECKLIST.md`](E2E_CHECKLIST.md) completed on a real Claude Code install
+4. npm, only after the GitHub release exists: the launcher downloads from it.
 
-Publish (maintainer):
+   ```bash
+   npm login
+   cd npm/velra && npm publish
+   ```
 
-- [ ] GitHub release `v<version>` with all six archives, their `.sha256` files and `sha256.sum`
-- [ ] `cargo publish -p velra-core`, then `cargo publish -p velra`
-- [ ] `npm publish` from `npm/velra`
-- [ ] (optional) Homebrew tap formula filled from `sha256.sum` and published
+5. Homebrew has no tap yet. When it has one, fill the checksums of
+   `install/homebrew/velra.rb` in from the release's `sha256.sum`.
 
-Validate after publishing:
+Never move or recreate a tag. A mistake is a new version.
 
-- [ ] Windows: `irm …/install/install.ps1 | iex` in a clean profile → `velra --version` shows <version>; `velra pickup --help` works
-- [ ] macOS/Linux: `install.sh` the same
-- [ ] `npx velra@<version> --version` downloads, verifies and runs <version>
-- [ ] `cargo binstall velra@<version>` fetches the archive (no compile)
-- [ ] Update the "Release status" notes in `README.md` and `docs/INSTALL.md`, and date the `[Unreleased]` heading in `CHANGELOG.md`
+## After publishing
+
+- [ ] `npx velra@<version> --version` downloads, verifies and runs it
+- [ ] `install.sh` and `install.ps1` in a clean home; `velra pickup --help` works
+- [ ] `cargo binstall velra@<version>` fetches the archive and compiles nothing
+- [ ] the published version named in `README.md`, `docs/INSTALL.md` and above
+- [ ] [`E2E_CHECKLIST.md`](E2E_CHECKLIST.md) on a real Claude Code, before the tag

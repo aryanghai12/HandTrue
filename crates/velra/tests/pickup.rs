@@ -1,5 +1,11 @@
 //! Phase 1, through the real binary: the handoff, the evidence line, the state
 //! file, the held message and the co-author checks (DECISIONS D156-D163).
+//!
+//! Only with `fault-injection`, which lets the harness move the deadlines. A
+//! hook that runs out of time says less, on purpose ("not checked", or
+//! nothing), so on a busy machine what these tests expect may not be said.
+//! `scripts/smoke.py` runs the release binary with its real deadlines.
+#![cfg(feature = "fault-injection")]
 
 mod common;
 

@@ -4,28 +4,37 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Mondays: the long fuzz, and advisories published since the last change.
+    - cron: '17 4 * * 1'
   workflow_dispatch:
+  # A release runs all of this first (release.yml).
+  workflow_call:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  # Every commit on main keeps its result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust (stable host toolchain)
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
@@ -38,10 +47,50 @@ jobs:
         run: cargo test --workspace --all-features --no-fail-fast
         env:
           TZ: UTC
+
+  default-features:
+    # What users get: no fault injection compiled in.
+    name: test (default features)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: default-features
+      - run: cargo test --workspace --no-fail-fast
+        env:
+          TZ: UTC
+
+  product:
+    # The release binary as a user meets it: installed, set up, used, removed.
+    name: product (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Build
+        run: cargo build --release --locked -p velra
       - name: Binary size budget (8 MB)
         shell: bash
         run: |
-          cargo build --release -p velra
           bin="target/release/velra"
           [ -f "$bin" ] || bin="target/release/velra.exe"
           size=$(wc -c < "$bin")
@@ -50,12 +99,41 @@ jobs:
             echo "::error::binary is $size bytes, budget is 8388608"
             exit 1
           fi
+      - name: One session handed to the next
+        run: python scripts/smoke.py
+      - name: Installers and npm launcher, with the real binary
+        run: python ci/test_install.py
+      - name: npm launcher
+        run: node --test npm/velra/test/launcher.test.js
+
+  repository:
+    name: versions, docs, packages, workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: One version everywhere
+        run: python3 ci/versions.py
+      - name: Links in the documentation
+        run: python3 ci/check_docs.py
+      - name: Shell scripts
+        run: shellcheck --severity=warning install/install.sh bench/latency.sh ci/*.sh
+      - name: Workflows
+        uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -color
+      - name: The crates as crates.io would get them
+        # Without a cache: cargo keeps what it unpacked for a version, and the
+        # version stays the same between releases.
+        run: cargo package --workspace --locked
 
   msrv:
     name: MSRV (1.98)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.1
       - uses: Swatinem/rust-cache@v2
         with:
@@ -63,48 +141,97 @@ jobs:
       - name: Compile against the declared rust-version
         run: cargo check --workspace --all-targets --all-features
 
-  fuzz-ipc:
-    name: IPC fuzz (nightly-ish, 2 min per subcommand)
+  dependencies:
+    name: dependencies
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: audit
+      - name: Nothing in the hooks can reach the network
+        run: bash ci/check-no-network-deps.sh
+      - name: No known vulnerability
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo audit
+
+  benchmark:
+    # Offline: a stand-in for Claude Code. A live run is started by a person.
+    name: benchmark and hook latency
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: benchmark
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Build
+        run: cargo build --release --locked -p velra
+      - name: The benchmark's own tests
+        run: |
+          pip install pytest pytest-xdist
+          python -m pytest bench/tests -q -n auto
+      - name: Hook latency
+        # Reported, not gating: a shared runner is too uneven to judge by.
+        continue-on-error: true
+        run: |
+          wget -q https://github.com/sharkdp/hyperfine/releases/download/v1.19.0/hyperfine_1.19.0_amd64.deb
+          sudo dpkg -i hyperfine_1.19.0_amd64.deb
+          bash bench/latency.sh
+        env:
+          TZ: UTC
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hook-latency
+          path: target/latency/
+          if-no-files-found: ignore
+
+  fuzz:
+    name: IPC fuzz (weekly, 2 min per subcommand)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --test ipc_contract -- --ignored --nocapture
         env:
           VELRA_FUZZ_SECONDS: 120
 
-  dependency-audit:
-    name: no network-capable dependency
+  # The one check the protection of `main` asks for, so that adding a job
+  # above does not mean changing the settings.
+  ci-ok:
+    name: CI ok
+    if: always()
+    needs: [test, default-features, product, repository, msrv, dependencies, benchmark, fuzz]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Check the hook path's dependency graph (J3)
-        run: bash ci/check-no-network-deps.sh
-
-  benchmarks:
-    name: performance budgets (H1)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install hyperfine
-        run: |
-          wget -q https://github.com/sharkdp/hyperfine/releases/download/v1.19.0/hyperfine_1.19.0_amd64.deb
-          sudo dpkg -i hyperfine_1.19.0_amd64.deb
-      - name: Build release binary
-        run: cargo build --release -p velra
-      - name: Run budgets
-        continue-on-error: true
-        run: bash bench/latency.sh
+      - name: Every job passed, or was not due
         env:
-          TZ: UTC
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: benchmark-results
-          path: target/latency/
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          FUZZ: ${{ needs.fuzz.result }}
+        run: |
+          echo "results: $RESULTS (fuzz: $FUZZ)"
+          skipped=0
+          for r in $RESULTS; do
+            case "$r" in
+              success) ;;
+              skipped) skipped=$((skipped + 1)) ;;
+              *) echo "::error::a job ended in $r"; exit 1 ;;
+            esac
+          done
+          # Only the fuzz may be skipped.
+          if [ "$skipped" -gt 1 ] || { [ "$skipped" -eq 1 ] && [ "$FUZZ" != skipped ]; }; then
+            echo "::error::a job did not run"
+            exit 1
+          fi
