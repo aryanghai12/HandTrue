@@ -53,7 +53,6 @@ pub struct ReduceOptions {
     pub batch: usize,
     /// Spool directory to ingest first.
     pub spool_dir: Option<PathBuf>,
-    pub render: crate::render::RenderConfig,
 }
 
 impl Default for ReduceOptions {
@@ -62,7 +61,6 @@ impl Default for ReduceOptions {
             deadline: None,
             batch: BATCH,
             spool_dir: None,
-            render: Default::default(),
         }
     }
 }
@@ -153,7 +151,7 @@ pub fn reduce(conn: &mut Connection, opts: &ReduceOptions) -> Result<ReduceStats
                     true
                 };
                 if last {
-                    apply(&tx, ev, opts, &incremental)?;
+                    apply(&tx, ev, &incremental)?;
                 } else {
                     // One rebuild covers every event of the session in this
                     // batch: a drained spool arrives as a run of late rows.
@@ -164,7 +162,7 @@ pub fn reduce(conn: &mut Connection, opts: &ReduceOptions) -> Result<ReduceStats
                         .max()
                         .unwrap_or(ev.id);
                     if rebuild_fits(&tx, &ev.session_id, upto, opts.deadline)? {
-                        rebuild_session(&tx, &ev.session_id, upto, opts)?;
+                        rebuild_session(&tx, &ev.session_id, upto)?;
                         rebuilt_upto.insert(ev.session_id.clone(), upto);
                     } else {
                         // Not in the time this reduction has: fold it where it
@@ -173,7 +171,7 @@ pub fn reduce(conn: &mut Connection, opts: &ReduceOptions) -> Result<ReduceStats
                         // roll back and be retried by every reduction after,
                         // and the cursor -- shared by every session -- would
                         // never move past it.
-                        apply(&tx, ev, opts, &incremental)?;
+                        apply(&tx, ev, &incremental)?;
                         mark_pending_rebuild(&tx, &ev.session_id)?;
                     }
                 }
@@ -365,7 +363,7 @@ fn run_pending_rebuilds(conn: &mut Connection, opts: &ReduceOptions) -> Result<(
         if !rebuild_fits(&tx, &session, upto, opts.deadline)? {
             continue;
         }
-        rebuild_session(&tx, &session, upto, opts)?;
+        rebuild_session(&tx, &session, upto)?;
         tx.commit()?;
     }
     Ok(())
@@ -374,16 +372,8 @@ fn run_pending_rebuilds(conn: &mut Connection, opts: &ReduceOptions) -> Result<(
 /// Folds a session's events with ids up to `upto` again, in logical order.
 ///
 /// Its projection rows are deleted and its `sessions` row is reset to what
-/// the fold recomputes; checkpoints, continuations and deliveries are not
-/// projection and are left alone. A `checkpoint_request` is acted on here, at
-/// its logical position, when it never was before, and never twice
-/// ([`checkpoint_request_is_current`]).
-fn rebuild_session(
-    tx: &Connection,
-    session_id: &str,
-    upto: i64,
-    opts: &ReduceOptions,
-) -> Result<()> {
+/// the fold recomputes.
+fn rebuild_session(tx: &Connection, session_id: &str, upto: i64) -> Result<()> {
     let mut replay = Replay {
         mentions: tx
             .prepare_cached("SELECT event_id, mentioned_paths FROM commands WHERE session_id = ?1")?
@@ -425,7 +415,7 @@ fn rebuild_session(
         let ev = &events[i];
         let prompt = ev.hook_event == he::USER_PROMPT_SUBMIT;
         replay.ordinal = prompt.then_some(turns);
-        apply(tx, ev, opts, &replay)?;
+        apply(tx, ev, &replay)?;
         if prompt && is_turn(&ev.payload) {
             turns += 1;
         }
@@ -468,7 +458,7 @@ struct Ctx<'a> {
     replay: &'a Replay,
 }
 
-fn apply(tx: &Connection, ev: &EventRow, opts: &ReduceOptions, replay: &Replay) -> Result<()> {
+fn apply(tx: &Connection, ev: &EventRow, replay: &Replay) -> Result<()> {
     // Logical time: the event's clock, never earlier than anything already
     // folded for the session. Events are folded in logical order, so this is
     // the running maximum along it, and every timestamp the projection stores
@@ -557,98 +547,9 @@ fn apply(tx: &Connection, ev: &EventRow, opts: &ReduceOptions, replay: &Replay) 
                 }
             }
         }
-        // PreCompact's checkpoint, requested through the spool because the
-        // hook could not reach the database. Acted on at most once, wherever
-        // it is folded -- incrementally or inside a rebuild, which folds it
-        // at its logical position -- and only while it is still the session's
-        // newest compaction (DECISIONS D111).
-        he::CHECKPOINT_REQUEST if !checkpoint_request_is_current(tx, ev)? => {}
-        he::CHECKPOINT_REQUEST => {
-            let trigger = p
-                .trigger
-                .as_deref()
-                .and_then(crate::model::Trigger::parse)
-                .unwrap_or(crate::model::Trigger::Auto);
-            crate::checkpoint::create_in_tx(
-                tx,
-                &crate::checkpoint::CheckpointRequest {
-                    session_id: &ev.session_id,
-                    trigger,
-                    created_ms: ts,
-                    partial: true,
-                    watermark: ev.id,
-                },
-                &opts.render,
-            )?;
-        }
         _ => {}
     }
     Ok(())
-}
-
-/// Whether a spooled `checkpoint_request` should still make its checkpoint
-/// (DECISIONS D111). It should not when:
-///
-/// * it already has: the checkpoint it made carries the request's event id as
-///   its watermark, so a rebuild that folds the request again finds it;
-/// * the session has a checkpoint frozen at or after the request's time: a
-///   later PreCompact reached the database, and its state is the newer one;
-/// * a later compaction, a `/clear` or a logout follows it in the session's
-///   logical order: a continuation made now would be delivered into a context
-///   that no longer holds what it continues.
-///
-/// Until this existed a rebuild skipped every request as "already acted on"
-/// -- including one it was folding for the first time, which is every
-/// request that arrives behind a later event -- and a request folded
-/// incrementally superseded whatever continuation was live, newer or not.
-fn checkpoint_request_is_current(tx: &Connection, ev: &EventRow) -> Result<bool> {
-    let settled: bool = tx
-        .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE session_id = ?1 \
-             AND (event_watermark = ?2 OR created_ms >= ?3))",
-        )?
-        .query_row(params![ev.session_id, ev.id, ev.ts_ms], |r| r.get(0))?;
-    if settled {
-        return Ok(false);
-    }
-    type Boundary = (crate::order::Key, String, Option<String>, Option<String>);
-    let rows: Vec<Boundary> = tx
-        .prepare_cached(
-            "SELECT id, ts_ms, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.spooled') END, 0), \
-             hook_event, CASE WHEN json_valid(payload) THEN json_extract(payload, '$.source') END, \
-             CASE WHEN json_valid(payload) THEN json_extract(payload, '$.reason') END \
-             FROM events WHERE session_id = ?1 ORDER BY id",
-        )?
-        .query_map([&ev.session_id], |r| {
-            Ok((
-                crate::order::Key {
-                    id: r.get(0)?,
-                    ts_ms: r.get(1)?,
-                    spooled: r.get::<_, i64>(2)? != 0,
-                },
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let keys: Vec<crate::order::Key> = rows.iter().map(|r| r.0).collect();
-    let order = crate::order::logical_order(&keys);
-    let Some(at) = order.iter().position(|&i| keys[i].id == ev.id) else {
-        return Ok(true);
-    };
-    let superseded = order[at + 1..].iter().any(|&i| {
-        let (key, event, source, reason) = &rows[i];
-        match event.as_str() {
-            // The request's own PreCompact event shares its timestamp and may
-            // be ingested after it; only a later compaction counts.
-            he::PRE_COMPACT | he::CHECKPOINT_REQUEST => key.ts_ms > ev.ts_ms,
-            he::SESSION_START => source.as_deref() == Some("clear"),
-            he::SESSION_END => matches!(reason.as_deref(), Some("clear" | "logout")),
-            _ => false,
-        }
-    });
-    Ok(!superseded)
 }
 
 fn bump_epoch(ctx: &Ctx<'_>) -> Result<i64> {

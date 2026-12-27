@@ -12,7 +12,9 @@
 //! time is [`Changes::complete`]` == false`, and nothing built on it may say
 //! "no changes".
 
+use crate::hash;
 use ignore::{WalkBuilder, WalkState};
+use rusqlite::{params, Connection};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -167,6 +169,62 @@ pub fn since(root: &Path, since_ms: i64, deadline: Option<Instant>) -> Changes {
     }
 }
 
+/// Versions kept of one file.
+const VERSIONS_MAX: i64 = 20;
+
+/// Remembers what each file of `seen` holds, from the moment it last changed.
+///
+/// A file's time says that it was written, not that it is different: switching
+/// a branch and back, or merging it, gives every file a new time and the same
+/// content. With what a file held when a check ran on record,
+/// `evidence::changed_after` can tell the two apart (DECISIONS D170). Files
+/// already remembered cost nothing. Stops at `deadline`.
+pub fn remember(
+    conn: &Connection,
+    project_id: &str,
+    root: &Path,
+    seen: &Changes,
+    deadline: Option<Instant>,
+) -> rusqlite::Result<usize> {
+    let mut new: Vec<(&Changed, String)> = Vec::new();
+    {
+        let mut known = conn.prepare_cached(
+            "SELECT 1 FROM disk_versions WHERE project_id = ?1 AND path = ?2 AND changed_ms = ?3",
+        )?;
+        for f in &seen.files {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                break;
+            }
+            if known.exists(params![project_id, f.path, f.ms])? {
+                continue;
+            }
+            let file = root.join(&f.path);
+            let hash = hash::hash_file(&file).0;
+            // Read whole, and not written again meanwhile.
+            let still = std::fs::metadata(&file).is_ok_and(|m| changed_ms(&m) == f.ms);
+            if still && hash::is_content(&hash) {
+                new.push((f, hash));
+            }
+        }
+    }
+    if new.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction()?;
+    for (f, hash) in &new {
+        tx.prepare_cached("INSERT OR IGNORE INTO disk_versions VALUES (?1, ?2, ?3, ?4)")?
+            .execute(params![project_id, f.path, f.ms, hash])?;
+        tx.prepare_cached(
+            "DELETE FROM disk_versions WHERE project_id = ?1 AND path = ?2 AND changed_ms <= \
+             (SELECT changed_ms FROM disk_versions WHERE project_id = ?1 AND path = ?2 \
+              ORDER BY changed_ms DESC LIMIT 1 OFFSET ?3)",
+        )?
+        .execute(params![project_id, f.path, VERSIONS_MAX])?;
+    }
+    tx.commit()?;
+    Ok(new.len())
+}
+
 /// Whether a path is prose rather than something a check could cover.
 pub fn is_doc(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -236,6 +294,37 @@ mod tests {
         }
         assert_eq!(c.after(t), Some(want));
         assert_eq!(c.after(tick()), Some(vec![]));
+    }
+
+    /// What a file held is known from the moment it was written, however often
+    /// it is looked at, and only its latest versions are kept.
+    #[test]
+    fn what_a_file_held_is_remembered_from_when_it_was_written() {
+        let d = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&home.path().join("v.db"), crate::db::Role::Cli).unwrap();
+        let root = d.path();
+        write(root, "a.py");
+        let look = || {
+            let seen = since(root, 0, None);
+            remember(&db.conn, "p", root, &seen, None).unwrap()
+        };
+        assert_eq!(look(), 1);
+        assert_eq!(look(), 0, "already known");
+        for i in 0..VERSIONS_MAX + 5 {
+            std::thread::sleep(Duration::from_millis(3));
+            std::fs::write(root.join("a.py"), format!("{i}")).unwrap();
+            assert_eq!(look(), 1);
+        }
+        let kept: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM disk_versions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, VERSIONS_MAX);
+        let past = Instant::now() - Duration::from_millis(1);
+        write(root, "b.py");
+        let seen = since(root, 0, None);
+        assert_eq!(remember(&db.conn, "p", root, &seen, Some(past)).unwrap(), 0);
     }
 
     #[test]

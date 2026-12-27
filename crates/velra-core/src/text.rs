@@ -308,7 +308,7 @@ pub fn clean_terminal_output(s: &str) -> String {
 /// format changes; `bench/harness/measure_tokens.py` is what measures the gap.
 ///
 /// Deterministic and allocation-free: the same bytes always yield the same
-/// number on every platform, which the capsule goldens depend on.
+/// number on every platform.
 pub fn estimate_tokens(s: &str) -> u32 {
     /// Letters per token for a word starting at a whitespace boundary.
     /// See the calibration note above: 4 under-read the current format.

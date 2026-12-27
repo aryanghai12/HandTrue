@@ -756,7 +756,7 @@ fn a_rebuild_that_does_not_fit_the_deadline_is_deferred_then_done() {
         state(&log.db, &log.session()),
         state(&base.db, &base.session())
     );
-    // A reduction with no deadline -- `velra restore`, `velra inspect` -- does it.
+    // A reduction with no deadline -- `velra pickup` -- does it.
     log.reduce();
     assert!(reducer::pending_rebuilds(&log.db.conn).unwrap().is_empty());
     assert_eq!(
@@ -978,31 +978,18 @@ fn an_older_rule_arriving_late_keeps_its_precedence() {
         BASE_MS + 20,
         "r_late",
     );
-    let snap = log.snapshot();
-    let rules: Vec<&str> = snap.constraints.iter().map(|c| c.text.as_str()).collect();
-    // Four rules for three slots: prohibitions are kept before requirements
-    // (`snapshot::pick_constraints`), so the third slot goes to "Never rename
-    // the package." rather than the requirement stated before it. The late
-    // rule still takes its logical place, first.
-    assert_eq!(snap.constraint_total, 4);
+    // Prohibitions first, each kind in logical order: the late rule was
+    // stated before the others and leads.
+    let h = log.handoff();
+    assert_eq!(h.rules[0], "Do not modify the tests.", "{:?}", h.rules);
+    assert_eq!(h.rules.len(), 4, "{:?}", h.rules);
     assert_eq!(
-        rules,
-        vec![
-            "Do not modify the tests.",
-            "Always add a migration for schema changes.",
-            "Never rename the package.",
-        ]
-    );
-    let rejections: Vec<&str> = snap.rejections.iter().map(|c| c.text.as_str()).collect();
-    assert_eq!(
-        rejections,
-        vec![
+        h.rejections,
+        [
             "Caching the key in the request object is a dead end here.",
             "Try a workaround that caches the key in a global. That workaround is a rejected approach.",
         ]
     );
-    let ordinals: Vec<i64> = snap.constraints.iter().map(|c| c.prompt_ordinal).collect();
-    assert_eq!(ordinals, vec![1, 2, 4]);
 }
 
 // -------------------------------------------- 9/10. turn scan and the disk
@@ -1134,79 +1121,4 @@ fn a_stop_without_an_observation_records_no_turn_end_state() {
         .map(|(s, _)| s)
         .collect();
     assert!(!sources.iter().any(|s| s == "turn_scan"), "{sources:?}");
-}
-
-// ------------------------------------------------------------- 11. trace
-
-#[test]
-fn trace_reports_occurrence_lateness_and_unreduced_events_truthfully() {
-    let mut log = Log::new();
-    append_at(
-        &mut log,
-        "UserPromptSubmit",
-        prompt("Fix the retry in src/payments/retry.py."),
-        BASE_MS + 30,
-        "p1",
-    );
-    log.reduce();
-    append_at(
-        &mut log,
-        "UserPromptSubmit",
-        spooled_prompt("Look at src/payments/zebra_marker.py first."),
-        BASE_MS + 20,
-        "p0",
-    );
-    // Not reduced yet: the ledger is behind, and the trace must say that
-    // rather than call the marker lost by extraction.
-    let meta = velra_core::snapshot::SnapshotMeta {
-        checkpoint_id: "ckpt_trace".into(),
-        created_ms: BASE_MS + 60_000,
-        trigger: velra_core::model::Trigger::Manual,
-        partial: false,
-        preview: true,
-        restore: false,
-        tz_offset_secs: 0,
-    };
-    let cfg = velra_core::render::RenderConfig::default();
-    let inputs = velra_core::provenance::TraceInputs {
-        meta: &meta,
-        cfg: &cfg,
-        staged: None,
-    };
-    let t =
-        velra_core::provenance::trace_marker(&log.db.conn, &log.session(), &inputs, "zebra_marker")
-            .expect("trace");
-    assert_eq!(t.first_loss, Some("ledger"), "{}", t.report());
-    let reason = t.reason.clone().unwrap_or_default();
-    assert!(reason.starts_with("not yet reduced"), "{}", t.report());
-    let normalized = &t
-        .layers
-        .iter()
-        .find(|l| l.layer == "normalized_state")
-        .unwrap()
-        .evidence[0];
-    assert!(
-        normalized.contains("spooled: ingested late"),
-        "{normalized}"
-    );
-    assert!(
-        normalized.contains("occurred 2026-09-12T10:04:05"),
-        "{normalized}"
-    );
-    // Reduced, it is where it belongs and nothing is lost.
-    log.reduce();
-    let t =
-        velra_core::provenance::trace_marker(&log.db.conn, &log.session(), &inputs, "zebra_marker")
-            .expect("trace");
-    assert_ne!(t.first_loss, Some("ledger"), "{}", t.report());
-    let snapshot = &t
-        .layers
-        .iter()
-        .find(|l| l.layer == "snapshot")
-        .unwrap()
-        .evidence;
-    assert!(
-        snapshot.iter().any(|e| e.starts_with("built ")),
-        "{snapshot:?}"
-    );
 }

@@ -102,7 +102,7 @@ fn f4_commit_marks_edits_committed_without_a_dead_end() {
 }
 
 #[test]
-fn f5_reapplied_dead_ends_are_excluded_from_the_capsule() {
+fn f5_reapplied_dead_ends_are_not_handed_over() {
     let mut log = Log::new();
     log.env.write_file("src/a.rs", "v0\n");
     log.prompt("retry the approach that was reverted earlier today");
@@ -122,10 +122,10 @@ fn f5_reapplied_dead_ends_are_excluded_from_the_capsule() {
         .iter()
         .any(|(_, s, _)| s == EditStatus::Reapplied.as_str()));
 
-    let capsule = log.capsule();
+    let text = log.text();
     assert!(
-        !capsule.contains("[REVERTED_EDITS]"),
-        "reapplied dead ends are not rendered:\n{capsule}"
+        !text.contains("[TRIED AND REVERTED]"),
+        "reapplied dead ends are not rendered:\n{text}"
     );
 }
 
@@ -253,14 +253,14 @@ fn f5c_a_late_git_pre_row_does_not_resurrect_a_dead_end() {
         log.edits()
     );
 
-    let capsule = log.capsule();
+    let text = log.text();
     assert!(
-        capsule.contains("[REVERTED_EDITS]"),
-        "the section reaches the capsule:\n{capsule}"
+        text.contains("[TRIED AND REVERTED]"),
+        "the section is handed over:\n{text}"
     );
     assert!(
-        capsule.contains("src/money.py"),
-        "naming the file that was tried and discarded:\n{capsule}"
+        text.contains("src/money.py"),
+        "naming the file that was tried and discarded:\n{text}"
     );
 }
 
@@ -321,12 +321,12 @@ fn f2b_a_restore_chained_with_a_failing_command_is_still_attributed() {
     );
     assert_eq!(statuses(&log), vec![EditStatus::Discarded.as_str()]);
 
-    // The capsule quotes the command without the `cd` that preceded it.
-    let capsule = log.capsule();
-    assert!(capsule.contains("[REVERTED_EDITS]"), "{capsule}");
+    // The handoff quotes the command without the `cd` that preceded it.
+    let text = log.text();
+    assert!(text.contains("[TRIED AND REVERTED]"), "{text}");
     assert!(
-        !capsule.contains(&format!("cd \"{project}\"")),
-        "the working-directory prefix is not worth capsule budget:\n{capsule}"
+        !text.contains(&format!("cd \"{project}\"")),
+        "the working-directory prefix is not worth the budget:\n{text}"
     );
 }
 
@@ -409,16 +409,15 @@ fn f7_test_run_between_attempt_and_revert_is_observed_not_blamed() {
     log.git_restore("git restore src/a.rs", &[("src/a.rs", "v0\n")]);
     log.reduce();
 
-    let capsule = log.capsule();
+    let text = log.text();
     assert!(
-        capsule.contains("Observed afterward: `pytest tests/test_auth.py` FAIL."),
-        "{capsule}"
+        text.contains("after `pytest tests/test_auth.py` failed"),
+        "{text}"
     );
-    assert!(capsule.contains("Causal link: UNCONFIRMED."), "{capsule}");
     for causal in ["caused", "because", "due to", "led to"] {
         assert!(
-            !capsule.contains(causal),
-            "capsule must not assert causality: {causal}"
+            !text.contains(causal),
+            "the handoff must not assert causality: {causal}"
         );
     }
 }
@@ -462,17 +461,17 @@ fn a_later_pass_clears_the_active_failure() {
         1,
         "FAILED tests/test_auth.py::test_x\n1 failed",
     );
-    let capsule = log.capsule();
-    assert!(capsule.contains("[TEST_RESULT]"), "{capsule}");
+    let text = log.text();
+    assert!(text.contains("FAILED `"), "{text}");
 
     log.command_ok(
         "pytest tests/test_auth.py",
         "test result: ok. 12 passed; 0 failed",
     );
-    let capsule = log.capsule();
+    let text = log.text();
     assert!(
-        !capsule.contains("[TEST_RESULT]"),
-        "a later PASS of the same signature clears it:\n{capsule}"
+        !text.contains("FAILED `"),
+        "a later PASS of the same signature clears it:\n{text}"
     );
 }
 
@@ -483,10 +482,7 @@ fn subagent_edits_are_tagged() {
     log.prompt("delegate the refactor of the auth module to a subagent");
     log.edit_as("src/a.rs", "v1\n", "agent-123");
     log.edit_as("src/a.rs", "v0\n", "agent-123");
-    log.reduce();
-
-    let capsule = log.capsule();
-    assert!(capsule.contains("(subagent)"), "{capsule}");
+    assert!(log.snapshot().dead_ends[0].subagent);
 }
 
 #[test]
@@ -496,20 +492,17 @@ fn task_prefix_starts_a_new_epoch() {
     log.prompt("fix the flaky logout test in the auth module");
     log.edit("src/a.rs", "v1\n");
     log.reduce();
-    assert!(log.capsule().contains("fix the flaky logout test"));
+    assert!(log.text().contains("fix the flaky logout test"));
 
     log.prompt("task: migrate the database to the new schema");
     log.reduce();
-    let capsule = log.capsule();
-    assert!(capsule.contains("migrate the database"), "{capsule}");
+    let text = log.text();
+    assert!(text.contains("migrate the database"), "{text}");
     assert!(
-        !capsule.contains("flaky logout"),
-        "previous epoch is not rendered:\n{capsule}"
+        !text.contains("flaky logout"),
+        "previous epoch is not rendered:\n{text}"
     );
-    assert!(
-        capsule.contains("0 edits this task"),
-        "edit count resets with the epoch:\n{capsule}"
-    );
+    assert!(!text.contains("src/a.rs"), "nor its files:\n{text}");
 }
 
 #[test]
@@ -519,9 +512,7 @@ fn follow_up_prompts_do_not_replace_the_root_objective() {
     log.prompt("why did that fail?");
     log.reduce();
 
-    let capsule = log.capsule();
-    assert!(capsule.contains("[FIRST_MESSAGE]"));
-    assert!(capsule.contains("fix the flaky logout test in the auth module"));
-    assert!(capsule.contains("[LATEST_MESSAGE]"), "{capsule}");
-    assert!(capsule.contains("why did that fail?"), "{capsule}");
+    let text = log.text();
+    assert!(text.contains("fix the flaky logout test in the auth module"));
+    assert!(text.contains("Last request: why did that fail?"), "{text}");
 }

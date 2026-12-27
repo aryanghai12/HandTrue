@@ -7,15 +7,13 @@ use proptest::prelude::*;
 use serde_json::json;
 use std::path::PathBuf;
 
-const SUBCOMMANDS: [&str; 9] = [
+const SUBCOMMANDS: [&str; 7] = [
     "session-start",
     "user-prompt-submit",
     "pre-tool-use",
     "post-tool-use",
     "post-tool-use-failure",
     "stop",
-    "pre-compact",
-    "post-compact",
     "session-end",
 ];
 
@@ -165,109 +163,25 @@ fn b3_delivery_json_matches_the_specified_shape() {
     })
     .assert_contract();
 
-    // PreCompact freezes a checkpoint and reports it.
-    let pre = env.hook("pre-compact", &{
-        let mut p = base("PreCompact");
-        p["trigger"] = json!("manual");
-        p
-    });
-    pre.assert_contract();
-    let message = pre.json().expect("checkpoint message");
-    assert!(
-        message["systemMessage"]
-            .as_str()
-            .expect("systemMessage")
-            .starts_with("\u{26a1} Velra checkpoint saved:"),
-        "{message}"
-    );
-
-    // Channel 1: SessionStart(compact).
-    let delivery = env.hook("session-start", &{
-        let mut p = base("SessionStart");
-        p["source"] = json!("compact");
-        p
-    });
-    delivery.assert_contract();
-    let value = delivery.json().expect("delivery json");
-    assert_eq!(
-        value["hookSpecificOutput"]["hookEventName"],
-        json!("SessionStart")
-    );
-    let capsule = value["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .expect("capsule");
-    assert!(capsule.starts_with("<VELRA_WORKSPACE_STATE"));
-    assert!(
-        capsule.len() <= 9_500,
-        "capsule stays under the hook output limit"
-    );
-    let system = value["systemMessage"].as_str().expect("systemMessage");
-    assert!(system.starts_with("\u{26a1} Velra restored: "), "{system}");
-    assert!(system.ends_with(" tokens)"), "{system}");
-    assert_eq!(
-        value.as_object().expect("object").len(),
-        2,
-        "only the two documented keys"
-    );
-}
-
-#[test]
-fn b3_post_tool_and_user_prompt_channels_report_their_own_event_name() {
-    // Channel 2: the first PostToolUse after the checkpoint.
-    let env = Env::new();
-    env.write_file("src/a.rs", "v0\n");
-    env.hook("user-prompt-submit", &{
-        let mut p = env.base_payload("UserPromptSubmit");
-        p["prompt"] = json!("fix the flaky logout test and keep cookies intact");
-        p
-    })
-    .assert_contract();
-    env.hook("pre-compact", &{
-        let mut p = env.base_payload("PreCompact");
-        p["trigger"] = json!("auto");
-        p
-    })
-    .assert_contract();
-    let out = env.hook("post-tool-use", &{
-        let mut p = env.base_payload("PostToolUse");
-        p["tool_name"] = json!("Read");
-        p["tool_use_id"] = json!("t-after-compact");
-        p["tool_input"] = json!({ "file_path": env.project.join("src/a.rs") });
-        p
-    });
-    out.assert_contract();
-    let value = out.json().expect("delivery");
-    assert_eq!(
-        value["hookSpecificOutput"]["hookEventName"],
-        json!("PostToolUse")
-    );
-
-    // Channel 3: UserPromptSubmit.
-    let env = Env::new();
-    env.hook("user-prompt-submit", &{
-        let mut p = env.base_payload("UserPromptSubmit");
-        p["prompt"] = json!("fix the flaky logout test and keep cookies intact");
-        p
-    })
-    .assert_contract();
-    env.hook("pre-compact", &{
-        let mut p = env.base_payload("PreCompact");
-        p["trigger"] = json!("manual");
-        p
-    })
-    .assert_contract();
+    // Another session of the project asks for it.
     let out = env.hook("user-prompt-submit", &{
-        let mut p = env.base_payload("UserPromptSubmit");
-        p["prompt"] = json!("what should we try next?");
-        p["prompt_id"] = json!("p-after");
+        let mut p = base("UserPromptSubmit");
+        p["session_id"] = json!("the-next-session");
+        p["prompt"] = json!("/pickup");
         p
     });
     out.assert_contract();
-    let value = out.json().expect("delivery");
+    let value = out.json().expect("delivery json");
     assert_eq!(
         value["hookSpecificOutput"]["hookEventName"],
         json!("UserPromptSubmit")
     );
+    let text = value["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("handoff");
+    assert!(text.starts_with("<VELRA_PICKUP"), "{text}");
+    assert!(text.len() <= 10_000, "stays under the hook output limit");
+    assert_eq!(value.as_object().expect("object").len(), 1);
 }
 
 /// B4: an 8 MiB tool response is normalized down to the payload budget.

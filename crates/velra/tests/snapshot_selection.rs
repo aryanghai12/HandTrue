@@ -5,17 +5,13 @@
 //! dead ends, noisy files, competing failures, more rules than slots -- because
 //! a selection rule that is only ever shown one candidate is not tested.
 //!
-//! These tests pin selected *state*. What the renderer prints from it, and
-//! whether a model understands it, are other layers.
+//! These tests pin selected *state*. What the handoff prints from it is
+//! `pickup.rs`.
 
 mod common;
 
 use common::Log;
-use velra_core::render::Snapshot;
-
-fn texts(v: &[velra_core::render::ConstraintView]) -> Vec<&str> {
-    v.iter().map(|c| c.text.as_str()).collect()
-}
+use velra_core::snapshot::Snapshot;
 
 /// An absolute, `/`-separated path outside the project, as the hook stores
 /// one (an agent's auto-memory note, a global config file).
@@ -129,7 +125,6 @@ fn several_dead_ends_keep_their_own_evidence() {
         log.edit("a.py", "value = 0\n");
     }
     let snap = log.snapshot();
-    assert_eq!(snap.dead_end_total, 5);
     assert_eq!(snap.dead_ends.len(), 4);
     assert!(snap.dead_ends.iter().any(|d| d.path == "b.py"));
     let pluses: Vec<&str> = snap
@@ -161,15 +156,10 @@ fn a_later_prohibition_is_not_lost_to_earlier_requirements() {
          - You must run the suite before finishing.",
     );
     log.prompt("Also, do not modify the tests.");
-    let snap = log.snapshot();
-    assert!(snap.constraint_total >= 4, "{:?}", texts(&snap.constraints));
-    let kept = texts(&snap.constraints);
-    assert!(kept.contains(&"Also, do not modify the tests."), "{kept:?}");
-    assert_eq!(kept.len(), 3);
-    assert!(
-        snap.constraints.windows(2).all(|w| w[0].id < w[1].id),
-        "chronological: {kept:?}"
-    );
+    let rules = log.handoff().rules;
+    assert!(rules.len() >= 4, "{rules:?}");
+    assert_eq!(rules[0], "Also, do not modify the tests.", "{rules:?}");
+    assert!(rules[1].contains("public API"), "as stated: {rules:?}");
 }
 
 /// The same rule restated with other capitalisation or punctuation is one
@@ -182,18 +172,18 @@ fn a_restated_rule_takes_one_slot() {
     log.prompt("Fix the failing test in tests/test_retry.py. Do not modify the tests.");
     log.prompt("Do NOT modify the tests!");
     log.prompt("You must keep the public API stable.");
-    let snap = log.snapshot();
-    let kept = texts(&snap.constraints);
+    let kept = log.handoff().rules;
     let about_tests = kept
         .iter()
         .filter(|t| t.to_lowercase().contains("modify the tests"))
         .count();
     assert_eq!(about_tests, 1, "{kept:?}");
-    assert_eq!(snap.constraint_total, 2, "{kept:?}");
-    assert!(kept.contains(&"Do not modify the tests."), "{kept:?}");
-    assert!(
-        kept.contains(&"You must keep the public API stable."),
-        "{kept:?}"
+    assert_eq!(
+        kept,
+        [
+            "Do not modify the tests.",
+            "You must keep the public API stable."
+        ]
     );
 }
 
@@ -227,7 +217,6 @@ fn a_covering_pass_closes_the_failure() {
     let snap = log.snapshot();
     assert!(snap.tests.iter().all(|t| !t.failing), "{:?}", snap.tests);
     assert!(snap.failure.is_none(), "stale failure: {:?}", snap.failure);
-    assert_eq!(snap.failing_count, 0);
 }
 
 /// A pass that did not run the failing test leaves it open.
@@ -242,7 +231,6 @@ fn a_pass_that_does_not_cover_the_test_leaves_the_failure_open() {
     let snap = log.snapshot();
     let f = snap.failure.as_ref().expect("still failing");
     assert!(f.command.contains("tests/test_retry.py"), "{f:?}");
-    assert_eq!(snap.failing_count, 1);
     assert!(snap
         .tests
         .iter()
@@ -261,15 +249,12 @@ fn a_repeated_failure_is_one_failure_with_its_exact_id() {
         log.command_fail("python -m pytest tests/test_retry.py", 1, FAIL_OUT);
     }
     let snap = log.snapshot();
-    assert_eq!(snap.failing_count, 1);
     let t = &snap.tests[0];
     assert_eq!(t.id, "tests/test_retry.py::test_retry_keeps_key");
     assert!(t.failing);
     assert_eq!(t.detail.as_deref(), Some("AssertionError: key changed"));
-    assert_eq!(
-        snap.next_target.as_ref().map(|n| n.target.as_str()),
-        Some("tests/test_retry.py:12")
-    );
+    let m = &snap.failure.as_ref().expect("failure").mentions[0];
+    assert_eq!((m.path.as_str(), m.line), ("tests/test_retry.py", Some(12)));
 }
 
 // --------------------------------------------------------- 5. working files
@@ -340,52 +325,6 @@ fn a_late_read_sweep_does_not_displace_the_first_files() {
 
 // ----------------------------------------------------------- 6. next target
 
-/// The last edit of the session was an auto-memory note outside the
-/// workspace. The next target is still the workspace file being changed.
-#[test]
-fn the_next_target_is_not_an_auto_memory_note() {
-    let mut log = Log::new();
-    log.env.write_file("src/retry.py", "x = 0\n");
-    log.prompt("fix the retry logic in src/retry.py");
-    log.edit("src/retry.py", "x = 1\n");
-    let note = outside(&log, "projects/p/memory/retry_notes.md");
-    log.write_tool(&note, "- retry keeps the key\n");
-    let snap = log.snapshot();
-    let t = snap.next_target.as_ref().expect("target");
-    assert_eq!(t.target, "src/retry.py", "{t:?}");
-    assert_eq!(t.rule, "last-active-edit");
-}
-
-/// With nothing in the workspace, an outside edit is still the best there is.
-#[test]
-fn an_outside_edit_is_a_target_only_when_nothing_else_is() {
-    let mut log = Log::new();
-    log.prompt("update my global notes about the retry work");
-    let note = outside(&log, "projects/p/memory/retry_notes.md");
-    log.write_tool(&note, "- retry keeps the key\n");
-    let snap = log.snapshot();
-    assert_eq!(
-        snap.next_target.as_ref().map(|t| t.target.as_str()),
-        Some(note.as_str())
-    );
-}
-
-/// A dependency patched late does not outrank the task's own file.
-#[test]
-fn the_next_target_prefers_the_projects_own_file_over_a_dependency() {
-    let mut log = Log::new();
-    log.env.write_file("src/retry.py", "x = 0\n");
-    log.env.write_file("node_modules/lib/index.js", "a\n");
-    log.prompt("fix the retry logic in src/retry.py");
-    log.edit("src/retry.py", "x = 1\n");
-    log.edit("node_modules/lib/index.js", "b\n");
-    let snap = log.snapshot();
-    assert_eq!(
-        snap.next_target.as_ref().map(|t| t.target.as_str()),
-        Some("src/retry.py")
-    );
-}
-
 // ------------------------------------------------------------ 9. determinism
 
 /// The same logical session builds the same snapshot every time: every
@@ -406,9 +345,6 @@ fn identical_state_builds_identical_snapshots() {
             log.read(p);
         }
         let mut snap = log.snapshot();
-        snap.checkpoint_id.clear();
-        snap.project_id.clear();
-        snap.session_id.clear();
         snap.git = None;
         snap
     };
@@ -508,21 +444,15 @@ fn the_payment_retry_state_survives_a_crowded_session() {
         snap.tests
     );
     // The rule, kept over the later requirements.
-    assert!(
-        snap.constraints
-            .iter()
-            .any(|c| c.text == "Do not modify the tests."),
-        "{:?}",
-        texts(&snap.constraints)
-    );
+    let h = log.handoff();
+    assert_eq!(h.rules[0], "Do not modify the tests.", "{:?}", h.rules);
     // The user's rejection, beyond the first message's excerpt.
     assert!(
-        snap.rejections
+        h.rejections
             .iter()
-            .any(|r| r.text.contains("module-level variable")
-                && r.text.contains("rejected approach")),
+            .any(|r| r.contains("module-level variable") && r.contains("rejected approach")),
         "{:?}",
-        snap.rejections
+        h.rejections
     );
     // The rejected route and its evidence.
     let d = snap
@@ -544,16 +474,14 @@ fn the_payment_retry_state_survives_a_crowded_session() {
         !files.iter().any(|f| f.starts_with("node_modules/")),
         "{files:?}"
     );
-    // Next target: where the test fails, not the note.
-    let t = snap.next_target.as_ref().expect("target");
-    assert_eq!(t.target, "tests/test_retry.py:18", "{t:?}");
+    // Where the test fails, not the note.
+    assert!(f.mentions.iter().any(|m| m.line == Some(18)), "{f:?}");
 }
 
 // ------------------------------------------------------------ 2. intents
 
 /// A task, a subtask, dozens of background notifications and an IDE-only
-/// prompt, then a real request: the snapshot's objective, subtask and latest
-/// message are the user's.
+/// prompt, then a real request: the snapshot's objective and latest message are the user's.
 #[test]
 fn notifications_and_injected_prompts_do_not_move_the_intent() {
     let mut log = Log::new();
@@ -575,10 +503,6 @@ fn notifications_and_injected_prompts_do_not_move_the_intent() {
         .root
         .as_ref()
         .is_some_and(|r| r.text.starts_with("Fix the retry logic")));
-    assert!(snap
-        .subtask
-        .as_ref()
-        .is_some_and(|s| s.text.contains("reproduce the failure")));
     assert_eq!(
         snap.latest.as_ref().map(|l| l.text.as_str()),
         Some("now check whether build_retry_payload copies the key")
@@ -605,12 +529,8 @@ fn a_new_task_does_not_inherit_the_previous_tasks_state() {
         .root
         .as_ref()
         .is_some_and(|r| r.text.contains("release notes")));
-    assert!(
-        snap.constraints.is_empty(),
-        "{:?}",
-        texts(&snap.constraints)
-    );
-    assert_eq!(snap.constraint_total, 0);
+    let rules = log.handoff().rules;
+    assert!(rules.is_empty(), "{rules:?}");
     assert!(snap.dead_ends.is_empty());
     assert!(snap.failure.is_none());
     assert!(snap.tests.is_empty());
@@ -618,8 +538,10 @@ fn a_new_task_does_not_inherit_the_previous_tasks_state() {
 
 // ---------------------------------------------- 9. ingestion-order invariance
 
-/// The semantic content of a snapshot, without row ids.
-fn semantic(s: &Snapshot) -> String {
+/// What a snapshot and the rules say, without row ids.
+fn semantic(log: &mut Log) -> String {
+    let s = log.snapshot();
+    let h = log.handoff();
     let d: Vec<_> = s
         .dead_ends
         .iter()
@@ -627,19 +549,13 @@ fn semantic(s: &Snapshot) -> String {
         .collect();
     let t: Vec<_> = s.tests.iter().map(|t| (&t.id, t.failing)).collect();
     format!(
-        "root={:?}\nsub={:?}\nlatest={:?}\nrules={:?}/{}\nrej={:?}\nfail={:?}\ntests={t:?}\n\
-         dead={d:?}/{}\nattempts={:?}\nfiles={:?}\nnext={:?}",
+        "root={:?}\nlatest={:?}\nrules={:?}\nrej={:?}\nfail={:?}\ntests={t:?}\ndead={d:?}\nfiles={:?}",
         s.root.as_ref().map(|r| &r.text),
-        s.subtask.as_ref().map(|r| &r.text),
         s.latest.as_ref().map(|r| &r.text),
-        texts(&s.constraints),
-        s.constraint_total,
-        texts(&s.rejections),
+        h.rules,
+        h.rejections,
         s.failure.as_ref().map(|f| (&f.command, &f.excerpt)),
-        s.dead_end_total,
-        s.attempts.iter().map(|a| &a.path).collect::<Vec<_>>(),
-        working(s),
-        s.next_target.as_ref().map(|n| (n.rule, &n.target)),
+        working(&s),
     )
 }
 
@@ -686,7 +602,7 @@ fn a_snapshot_does_not_depend_on_ingestion_order() {
             log.append("PostToolUse", Some("Edit"), undo_post);
             log.read("b.py");
         }
-        semantic(&log.snapshot())
+        semantic(&mut log)
     }
     assert_eq!(session(true), session(false));
 }

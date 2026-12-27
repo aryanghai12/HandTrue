@@ -110,7 +110,7 @@ fn g2_an_injected_panic_exits_zero_and_is_logged() {
     }
     let log = std::fs::read_to_string(env.home.join("logs/errors.log")).expect("errors.log");
     assert!(log.contains("panic:"), "panics are logged: {log}");
-    assert_eq!(log.lines().filter(|l| l.contains("panic:")).count(), 5);
+    assert_eq!(log.lines().filter(|l| l.contains("panic:")).count(), 4);
 }
 
 /// The first execution of a freshly linked binary on Windows pays a one-off
@@ -253,15 +253,17 @@ fn hooks_work_when_the_project_is_not_a_git_repository() {
     })
     .assert_contract();
 
-    let out = env.cmd().arg("inspect").output().expect("inspect");
-    let capsule = String::from_utf8_lossy(&out.stdout);
-    assert!(capsule.contains("no git"), "{capsule}");
-    assert!(capsule.contains("[FIRST_MESSAGE]"));
+    let out = env.cmd().arg("pickup").output().expect("pickup");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("fix the failing test in the parser module"),
+        "{text}"
+    );
 }
 
 /// Phase 9: a hook's own diagnostics are never a reason for it to fail. The
 /// log directory is a file, so nothing can be logged; debug logging is on,
-/// so every hook tries; the config and state files are garbage; and each
+/// so every hook tries; the options and state files are garbage; and each
 /// hook runs once normally and once with an injected panic, whose handler
 /// writes to that unwritable log. Every hook exits 0 with nothing on stderr
 /// and at most one JSON object on stdout.
@@ -270,7 +272,7 @@ fn hooks_work_when_the_project_is_not_a_git_repository() {
 fn unwritable_diagnostics_and_garbage_config_never_block_a_hook() {
     let env = Env::new();
     std::fs::write(env.home.join("logs"), b"not a directory").unwrap();
-    std::fs::write(env.home.join("config.toml"), b"budget_tokens = [[[\n\x00").unwrap();
+    std::fs::write(env.home.join("options.json"), b"{\"off\": [[[\n\x00").unwrap();
     std::fs::write(env.home.join("state.json"), b"{\"bin_path\": 7,").unwrap();
     env.write_file("src/a.rs", "fn a() {}\n");
     let mut prompt = env.base_payload("UserPromptSubmit");

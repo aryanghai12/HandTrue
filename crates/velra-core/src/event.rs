@@ -14,8 +14,6 @@ pub mod limits {
     pub const PATTERN_CHARS: usize = 200;
     pub const EXCERPT_LINE_CHARS: usize = 160;
     pub const PAYLOAD: usize = 16 * 1024;
-    pub const POST_COMPACT_PAYLOAD: usize = 48 * 1024;
-    pub const SUMMARY: usize = 32 * 1024;
     pub const AGENT_MESSAGE: usize = 1024;
 }
 
@@ -257,7 +255,7 @@ pub struct Payload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_message: Option<String>,
 
-    // SessionStart / SessionEnd / Stop / compaction
+    // SessionStart / SessionEnd / Stop
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,12 +266,6 @@ pub struct Payload {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_hook_active: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub custom_instructions: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
 
     // File tools
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -348,10 +340,6 @@ pub struct Payload {
     pub error_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_interrupt: Option<bool>,
-
-    // checkpoint_request
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub partial: Option<bool>,
 }
 
 impl Payload {

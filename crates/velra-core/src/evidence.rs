@@ -222,6 +222,17 @@ fn suite_passed_since(command: &str, failed: (i64, i64), passes: &[(i64, String,
         .any(|p| p.runner == run.runner && p.positionals.is_empty() && p.selections.is_empty())
 }
 
+/// Whether the whole suite passed in `later` after `failed` did not. For checks
+/// of two sessions, of which only the scopes are at hand.
+pub fn cleared_by(failed: &Check, later: &[Check]) -> bool {
+    let passes: Vec<(i64, String, i64)> = later
+        .iter()
+        .filter(|c| c.outcome == Outcome::Pass && c.kind == CommandKind::Test)
+        .map(|c| (0, c.scope.clone(), c.ts_ms))
+        .collect();
+    failed.outcome == Outcome::Fail && suite_passed_since(&failed.scope, (failed.ts_ms, 0), &passes)
+}
+
 /// The files changed after `ts_ms`: what the disk shows, without the files
 /// whose content is what it was then, and with the files the session worked
 /// on that are gone.
@@ -235,10 +246,17 @@ pub fn changed_after(
     let Some(root) = root else { return Ok(None) };
     let mut out: Vec<String> = Vec::new();
     let found = seen.after(ts_ms);
-    // The hash a file had at that time, where one was recorded.
+    // The hash a file had at that time, where one was recorded: by an edit
+    // tool's event, or by looking at the disk (`changes::remember`).
     let mut at = conn.prepare_cached(
-        "SELECT content_hash FROM file_versions WHERE session_id = ?1 AND path = ?2 AND ts_ms <= ?3 \
-         ORDER BY ts_ms DESC, id DESC LIMIT 1",
+        "SELECT content_hash FROM ( \
+           SELECT content_hash, ts_ms AS at, id FROM file_versions \
+             WHERE session_id = ?1 AND path = ?2 AND ts_ms <= ?3 \
+           UNION ALL \
+           SELECT content_hash, changed_ms, 0 FROM disk_versions \
+             WHERE project_id = (SELECT project_id FROM sessions WHERE session_id = ?1) \
+             AND path = ?2 AND changed_ms <= ?3) \
+         ORDER BY at DESC, id DESC LIMIT 1",
     )?;
     for path in found.iter().flatten() {
         let then: Option<String> = at

@@ -150,7 +150,7 @@ fn j1_benign_text_has_few_false_positives() {
 }
 
 #[test]
-fn j1_secrets_never_reach_the_database_or_the_capsule() {
+fn j1_secrets_never_reach_the_database_or_the_handoff() {
     let env = Env::new();
     env.write_file("src/config.py", "TOKEN = \"old\"\n");
     let secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
@@ -191,11 +191,11 @@ fn j1_secrets_never_reach_the_database_or_the_capsule() {
     );
     assert!(all.contains("[REDACTED:"), "redaction markers are present");
 
-    let out = env.cmd().arg("inspect").output().expect("inspect");
-    let capsule = String::from_utf8_lossy(&out.stdout);
+    let out = env.cmd().arg("pickup").output().expect("pickup");
+    let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        !capsule.contains(secret),
-        "the capsule must not leak it:\n{capsule}"
+        !text.contains(secret),
+        "the handoff must not leak it:\n{text}"
     );
 }
 
@@ -386,12 +386,11 @@ fn leaked_in(bytes: &[u8]) -> Vec<&'static str> {
 /// Secrets are planted in every text field a hook accepts -- the prompt, a
 /// private key in it, an edit's strings, a shell command's line, stdout
 /// longer than the stored tail, stderr, a failure's error, a search
-/// pattern, a compaction summary, the transcript a title is read from --
+/// pattern, the transcript a title is read from --
 /// and one event is forced through the spool by holding the write lock.
-/// Then every byte Velra left on disk (database, WAL, spool, logs, staged
-/// capsule, checkpoints) and everything each command prints (inspect in
-/// every form, status, doctor, restore list / dry run / stage, the capsule a
-/// new session is handed) is searched for them.
+/// Then every byte Velra left on disk (database, WAL, spool, logs, the
+/// state file) and everything each command prints (pickup in every form,
+/// status, doctor, what a new session is handed) is searched for them.
 ///
 /// Paths are not in scope: a path is a file's identity, stored as given,
 /// and a secret spelled in one is persisted (see the Phase 9 report).
@@ -501,14 +500,6 @@ fn a_planted_secret_reaches_no_persisted_or_printed_surface() {
     let mut p = env.base_payload("Stop");
     p["stop_hook_active"] = json!(false);
     hook("stop", &p);
-    let mut p = env.base_payload("PreCompact");
-    p["trigger"] = json!("manual");
-    p["custom_instructions"] = json!("");
-    hook("pre-compact", &p);
-    let mut p = env.base_payload("PostCompact");
-    p["trigger"] = json!("manual");
-    p["compact_summary"] = json!("The user rotated AKIACANARY0000000001 and fixed the client.");
-    hook("post-compact", &p);
 
     // One event forced through the spool: the write lock is held, so the
     // hook's append gives up and the event is written to a spool file.
@@ -555,57 +546,36 @@ fn a_planted_secret_reaches_no_persisted_or_printed_surface() {
         printed.push((args.join(" "), out.clone()));
         out
     };
-    let checkpoint = {
-        let db = env.open_db();
-        db.conn
-            .query_row(
-                "SELECT checkpoint_id FROM checkpoints ORDER BY created_ms DESC LIMIT 1",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .expect("pre-compact wrote a checkpoint")
-    };
     for args in [
-        vec!["inspect"],
-        vec!["inspect", "--json"],
-        vec!["inspect", "--checkpoint", &checkpoint],
-        vec!["inspect", "--checkpoint", &checkpoint, "--json"],
-        vec!["inspect", "--trace", "src/app.py"],
-        vec!["inspect", "--trace", "src/app.py", "--json"],
+        vec!["pickup"],
+        vec!["pickup", "--json"],
+        vec!["pickup", "--list"],
+        vec!["pickup", "--list", "--json"],
         vec!["status"],
         vec!["status", "--json"],
         vec!["doctor"],
         vec!["doctor", "--json"],
-        vec!["restore", "--list"],
-        vec!["restore", "--list", "--json"],
-        vec!["restore", "--session", &env.session, "--dry-run"],
-        vec!["restore", "--session", &env.session, "--dry-run", "--json"],
-        vec!["restore", "--session", &env.session],
     ] {
         run(&args);
     }
-    for section in ["dead-ends", "failure", "files", "attempts"] {
-        run(&["inspect", "--section", section]);
-        run(&["inspect", "--section", section, "--json"]);
-    }
     let listing = printed
         .iter()
-        .find(|(a, _)| a == "restore --list")
+        .find(|(a, _)| a == "pickup --list")
         .map(|(_, o)| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap();
     assert!(
         listing.contains("[REDACTED:"),
         "the title is read, and redacted: {listing}"
     );
-    // The staged capsule, handed to a brand-new session.
-    let mut p = env.base_payload("SessionStart");
+    // The handoff a brand-new session receives.
+    let mut p = env.base_payload("UserPromptSubmit");
     p["session_id"] = json!("next-session");
-    p["source"] = json!("startup");
-    let delivered = env.hook_with_env("session-start", &p, &debug);
+    p["prompt"] = json!("/pickup");
+    let delivered = env.hook_with_env("user-prompt-submit", &p, &debug);
     delivered.assert_contract();
     assert!(
-        delivered.stdout.contains("VELRA_WORKSPACE_STATE"),
-        "the staged capsule was delivered: {}",
+        delivered.stdout.contains("VELRA_PICKUP"),
+        "the handoff was delivered: {}",
         delivered.stdout
     );
     for (what, out) in &printed {
@@ -616,7 +586,7 @@ fn a_planted_secret_reaches_no_persisted_or_printed_surface() {
         }
     }
     for c in leaked_in(delivered.stdout.as_bytes()) {
-        leaks.push(format!("delivered capsule: {c}"));
+        leaks.push(format!("delivered handoff: {c}"));
     }
 
     // Every byte left on disk, the database's own pages and WAL included.
@@ -660,7 +630,6 @@ fn a_planted_secret_reaches_no_persisted_or_printed_surface() {
         "generic_secret",
         "bearer_token",
         "api_key",
-        "aws_access_key",
     ] {
         assert!(
             payloads.contains(&format!("[REDACTED:{kind}]")),

@@ -127,24 +127,6 @@ pub const REGISTRATIONS: &[Registration] = &[
         supported: |f| f.async_hooks,
     },
     Registration {
-        event: "PreCompact",
-        matcher: None,
-        if_rule: None,
-        args: &["hook", "pre-compact"],
-        is_async: false,
-        timeout: 10,
-        supported: |f| f.pre_compact,
-    },
-    Registration {
-        event: "PostCompact",
-        matcher: None,
-        if_rule: None,
-        args: &["hook", "post-compact"],
-        is_async: true,
-        timeout: 30,
-        supported: |f| f.post_compact && f.async_hooks,
-    },
-    Registration {
         event: "SessionEnd",
         matcher: None,
         if_rule: None,
@@ -1572,7 +1554,7 @@ mod tests {
         let mut events: Vec<&str> = REGISTRATIONS.iter().map(|r| r.event).collect();
         events.sort_unstable();
         events.dedup();
-        assert_eq!(REGISTRATIONS.len(), 13);
-        assert_eq!(events.len(), 10);
+        assert_eq!(REGISTRATIONS.len(), 11);
+        assert_eq!(events.len(), 8);
     }
 }

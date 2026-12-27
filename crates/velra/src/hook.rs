@@ -2,7 +2,7 @@
 //! object, stderr is always empty, panics are contained, and an internal
 //! watchdog abandons work rather than delaying Claude Code (§4).
 
-use crate::home::{self, Config};
+use crate::home;
 use crate::log;
 use crate::normalize::{self, FileResponse, HookInput, ShellResponse, ToolInput};
 use crate::options::{Feature, Options};
@@ -12,11 +12,9 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use velra_core::checkpoint::{self, CheckpointRequest};
-use velra_core::continuation::{self, DeliveryRequest};
-use velra_core::db::{self, Db, DbError, Role};
+use velra_core::db::{Db, DbError, Role};
 use velra_core::event::{limits, FileObservation, GitObservation, NewEvent, Payload, ProjectInfo};
-use velra_core::model::{hook_event as he, tools, Channel, ContinuationState, Trigger};
+use velra_core::model::{hook_event as he, tools};
 use velra_core::reducer::{self, ReduceOptions};
 use velra_core::{
     changes, coauthor, eventlog, evidence, git, handoff, hash, paths, shell, spool, text, time,
@@ -29,8 +27,6 @@ const WATCHDOG_SYNC_MS: u64 = 250;
 const WATCHDOG_REDUCE_MS: u64 = 1_000;
 /// Reducer deadline, inside the async watchdog.
 const REDUCE_DEADLINE_MS: u64 = 900;
-/// Bounded reducer pass at PreCompact (§15.2).
-const PRECOMPACT_REDUCE_MS: u64 = 6;
 /// When a synchronous hook stops looking at the disk and the ledger for what
 /// it shows, counted from its start and inside the watchdog: what is not
 /// known by then is said to be unknown (DECISIONS D158).
@@ -89,14 +85,6 @@ static PENDING: Mutex<Vec<(PathBuf, NewEvent)>> = Mutex::new(Vec::new());
 
 fn arm_pending(dir: PathBuf, ev: &NewEvent) {
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = vec![(dir, ev.clone())];
-}
-
-/// Arms `ev` beside what is already armed.
-fn arm_also(dir: PathBuf, ev: &NewEvent) {
-    PENDING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push((dir, ev.clone()));
 }
 
 fn disarm_pending() {
@@ -244,6 +232,11 @@ pub fn run(command: &str, subcommand: Option<String>, ts_ms: i64) {
     } else {
         subcommand.unwrap_or_default()
     };
+    // An installation that has not run `velra enable` since the hooks for
+    // compaction were dropped still calls them. There is nothing to do.
+    if matches!(sub.as_str(), "pre-compact" | "post-compact") {
+        return;
+    }
     let label = if command == "reduce" {
         "reduce".to_string()
     } else {
@@ -379,8 +372,6 @@ fn dispatch(sub: &str, ts_ms: i64, home: Option<&Path>, started: &Instant) -> Re
         "post-tool-use" => post_tool_use(&ctx, false),
         "post-tool-use-failure" => post_tool_use(&ctx, true),
         "stop" => stop(&ctx),
-        "pre-compact" => pre_compact(&ctx),
-        "post-compact" => post_compact(&ctx),
         "session-end" => session_end(&ctx),
         // Unknown event: record a minimal event (§18).
         _ => {
@@ -475,7 +466,6 @@ struct Ctx<'a> {
     root_str: String,
     project_id: String,
     is_git: bool,
-    config: Config,
     /// When the process started, which its deadlines count from.
     started: Instant,
 }
@@ -507,7 +497,6 @@ impl<'a> Ctx<'a> {
             root_str,
             project_id,
             is_git,
-            config: Config::load(home),
             started: Instant::now(),
         }
     }
@@ -532,7 +521,6 @@ impl<'a> Ctx<'a> {
             deadline: Some(self.at(LOOK_UNTIL_MS)),
             batch: 50,
             spool_dir: with_spool.then(|| home::spool_dir(self.home)),
-            render: self.config.render(),
         };
         reducer::reduce(&mut db.conn, &opts).is_ok_and(|s| s.caught_up)
     }
@@ -556,8 +544,6 @@ impl<'a> Ctx<'a> {
             "post-tool-use" => he::POST_TOOL_USE,
             "post-tool-use-failure" => he::POST_TOOL_USE_FAILURE,
             "stop" => he::STOP,
-            "pre-compact" => he::PRE_COMPACT,
-            "post-compact" => he::POST_COMPACT,
             "session-end" => he::SESSION_END,
             _ => "Unknown",
         }
@@ -734,253 +720,11 @@ impl<'a> Ctx<'a> {
             }
         }
     }
-
-    fn discriminator(&self) -> String {
-        self.input
-            .prompt_id
-            .clone()
-            .or_else(|| self.input.tool_use_id.clone())
-            .unwrap_or_else(|| {
-                format!(
-                    "{}+{}",
-                    self.input.source.clone().unwrap_or_default(),
-                    self.ts_ms
-                )
-            })
-    }
-
-    /// Attempts delivery on `channel`, emitting at most one JSON object.
-    fn deliver(&self, db: &mut Db, channel: Channel) {
-        let key =
-            continuation::delivery_key(self.hook_event(), &self.session_id, &self.discriminator());
-        let req = DeliveryRequest {
-            session_id: &self.session_id,
-            channel,
-            delivery_key: &key,
-            ts_ms: self.ts_ms,
-        };
-        // Taken inside `emit_capsule`, released once `deliver` has committed
-        // or rolled back: see `DELIVERING`.
-        let delivering = std::cell::RefCell::new(None);
-        let emit_capsule = |d: &velra_core::continuation::Delivery| {
-            *delivering.borrow_mut() = Some(DELIVERING.lock().unwrap_or_else(|e| e.into_inner()));
-            // The renderer caps the capsule far below this, but a stored
-            // capsule from another build must never silently spill to a file.
-            let chars = d.capsule.chars().count();
-            if chars > crate::compat::CAPSULE_MAX_CHARS {
-                log::warn(
-                    Some(self.home),
-                    &self.label,
-                    Some(&self.session_id),
-                    format!(
-                        "capsule is {chars} chars, above the {} char margin under Claude Code's {} char hook output limit",
-                        crate::compat::CAPSULE_MAX_CHARS,
-                        crate::compat::HOOK_OUTPUT_MAX_CHARS
-                    ),
-                );
-            }
-            let emitted = emit(&continuation::delivery_json(d));
-            // A deadline that fires after the capsule reached stdout and before
-            // the delivery is committed.
-            #[cfg(feature = "fault-injection")]
-            if emitted {
-                if let Some(ms) = std::env::var("VELRA_TEST_STALL_AFTER_CONTINUATION_EMIT_MS")
-                    .ok()
-                    .and_then(|v| v.parse::<u64>().ok())
-                {
-                    std::thread::sleep(Duration::from_millis(ms));
-                }
-            }
-            emitted
-        };
-        let delivered = continuation::deliver(&mut db.conn, &req, emit_capsule);
-        drop(delivering);
-        match delivered {
-            Ok(_) => {}
-            // Busy: leave the continuation deliverable and try again later.
-            Err(DbError::Busy) => {}
-            Err(e) => log::error(
-                Some(self.home),
-                &self.label,
-                Some(&self.session_id),
-                format!("delivery failed: {e}"),
-            ),
-        }
-    }
-
-    /// Attempts to deliver this workspace's staged capsule (`velra restore`).
-    ///
-    /// The workspace key is `self.project_id`, which comes from
-    /// `velra_core::workspace` — the very same function `velra restore` used
-    /// to decide where to write. The lookup is therefore a path join, not a
-    /// search, and the two cannot drift apart.
-    ///
-    /// Eligibility is not decided here. `claim_with` compares `source` against
-    /// the capsule's own `deliver_on`, so a record staged for a source this
-    /// build has never heard of is left alone rather than mis-delivered.
-    ///
-    /// Fail-open throughout: nothing below can change the exit code, write to
-    /// stderr, or put anything on stdout except the one delivery object.
-    fn deliver_staged(&self, source: &str) {
-        use velra_core::staging::ClaimError;
-        let now = self.ts_ms;
-
-        // Set by the emit closure so the outcome can tell "Claude Code would
-        // have truncated this" apart from "something else already emitted".
-        let oversized = std::cell::Cell::new(false);
-
-        let emit_staged = |c: &velra_core::staging::StagedCapsule| {
-            // A capsule this large would be cut off by Claude Code's hook
-            // output limit, and half a capsule is worse than none. `velra
-            // restore` cannot produce one — the renderer enforces the token
-            // budget — so this means a tampered file or a foreign build.
-            let chars = c.capsule.chars().count();
-            if chars > crate::compat::CAPSULE_MAX_CHARS {
-                oversized.set(true);
-                log::warn(
-                    Some(self.home),
-                    &self.label,
-                    Some(&self.session_id),
-                    format!(
-                        "staged capsule is {chars} chars, above the {} char margin under \
-                         Claude Code's {} char hook output limit; not delivered",
-                        crate::compat::CAPSULE_MAX_CHARS,
-                        crate::compat::HOOK_OUTPUT_MAX_CHARS
-                    ),
-                );
-                return false;
-            }
-            // The only write to stdout in this path, and the only one the
-            // process permits at all: `emit` holds a once-guard.
-            let emitted = emit(&staged_delivery_json(c));
-            // A process that dies after the capsule reached stdout and before
-            // the claim is settled: the watchdog fires during this stall.
-            #[cfg(feature = "fault-injection")]
-            if emitted {
-                if let Some(ms) = std::env::var("VELRA_TEST_STALL_AFTER_STAGED_EMIT_MS")
-                    .ok()
-                    .and_then(|v| v.parse::<u64>().ok())
-                {
-                    std::thread::sleep(Duration::from_millis(ms));
-                }
-            }
-            emitted
-        };
-
-        match velra_core::staging::claim_with(self.home, &self.project_id, source, now, emit_staged)
-        {
-            Ok(c) => log::debug(
-                Some(self.home),
-                &self.label,
-                Some(&self.session_id),
-                format!(
-                    "restored staged capsule from session {} ({} tokens, {})",
-                    c.source_session_id, c.tokens, c.content_hash
-                ),
-            ),
-            // Routine, and silent by design. Nothing staged is the overwhelming
-            // majority of session starts; a capsule waiting for another source
-            // is every `/clear`, compaction and resume in between. Logging
-            // either would turn the log into noise and hide the rest.
-            Err(ClaimError::Empty) | Err(ClaimError::NotForThisSource { .. }) => {}
-            // Another session start holds the claim and may still be
-            // delivering it; ours must not. An old claim is `Interrupted`,
-            // which is logged below.
-            Err(ClaimError::Busy) => {}
-            Err(ClaimError::NotEmitted) if oversized.get() => {}
-            Err(ClaimError::NotEmitted) => log::debug(
-                Some(self.home),
-                &self.label,
-                Some(&self.session_id),
-                "staged capsule not emitted; another object had already been written".to_string(),
-            ),
-            // Stale, malformed, corrupt or filed under another workspace. Worth
-            // a line in the log, and nothing else: the session still starts.
-            Err(e) => log::warn(
-                Some(self.home),
-                &self.label,
-                Some(&self.session_id),
-                format!("staged capsule not delivered: {e}"),
-            ),
-        }
-    }
-
-    /// Makes spooled confirmation evidence visible before the prompt channel
-    /// decides whether to write a continuation again (T4).
-    ///
-    /// The question T4 asks is whether the last turn went on after the
-    /// delivery. A tool call whose hook met a locked database answered it in
-    /// the spool, where `reconcile` cannot see it, and the capsule was written
-    /// a second time into a conversation that had already used it (D120). So
-    /// when -- and only when -- a re-emission is at stake, the oldest
-    /// [`EVIDENCE_INGEST_MAX`] spool files are ingested first. Ingestion is
-    /// idempotent and ordering is the reducer's (`crate::order`), so this
-    /// changes when those events are stored, not what they mean.
-    fn ingest_evidence(&self, db: &mut Db) {
-        let at_stake = matches!(
-            continuation::live(&db.conn, &self.session_id),
-            Ok(Some(l)) if l.state == ContinuationState::Attached
-                && l.attached_channel.as_deref() == Some(Channel::UserPrompt.as_str())
-        );
-        let dir = home::spool_dir(self.home);
-        if !at_stake || spool::backlog(&dir) == 0 {
-            return;
-        }
-        if let Err(e) = spool::ingest(&mut db.conn, &dir, EVIDENCE_INGEST_MAX) {
-            log::debug(
-                Some(self.home),
-                &self.label,
-                Some(&self.session_id),
-                format!("evidence ingest: {e}"),
-            );
-        }
-    }
-
-    fn reconcile(&self, db: &mut Db) {
-        if let Err(e) = continuation::reconcile(&mut db.conn, &self.session_id, self.ts_ms) {
-            log::debug(
-                Some(self.home),
-                &self.label,
-                Some(&self.session_id),
-                format!("reconcile: {e}"),
-            );
-        }
-    }
-}
-
-/// The delivery JSON for a staged capsule (§8.4), one line, no trailing
-/// newline.
-///
-/// Identical in shape to `continuation::delivery_json` — Claude Code must not
-/// be able to tell the two apart, because they are the same kind of thing
-/// arriving by a different route. Only the `systemMessage` differs, and only
-/// because the user deserves to be told *which* session this came out of:
-/// they chose it by hand, possibly days ago.
-fn staged_delivery_json(c: &velra_core::staging::StagedCapsule) -> String {
-    let short: String = c.source_session_id.chars().take(8).collect();
-    serde_json::json!({
-        "hookSpecificOutput": {
-            "hookEventName": he::SESSION_START,
-            "additionalContext": c.capsule,
-        },
-        "systemMessage": if c.summary.is_empty() {
-            format!(
-                "\u{26a1} Velra restored task state from session {short} ({} tokens)",
-                c.tokens
-            )
-        } else {
-            format!(
-                "\u{26a1} Velra restored: {} \u{2014} from session {short} ({} tokens)",
-                c.summary, c.tokens
-            )
-        },
-    })
-    .to_string()
 }
 
 /// §8.2: `CLAUDE_PROJECT_DIR`, else the first ancestor with `.git`, else cwd.
 ///
-/// Delegates to `velra_core::workspace` so the hook and `velra restore` cannot
+/// Delegates to `velra_core::workspace` so the hook and `velra pickup` cannot
 /// drift apart about which project this is — see that module for why the
 /// consequence of drift would be silent.
 fn project_root(cwd: Option<&str>) -> PathBuf {
@@ -1028,41 +772,8 @@ fn session_start(ctx: &Ctx<'_>) -> Result<(), String> {
         ..Default::default()
     };
     let ev = ctx.new_event(payload);
-    // Channel 1: the in-session continuation, which needs the ledger.
-    if let Some(mut db) = ctx.store(ev, Role::HookDelivery) {
-        match source.as_str() {
-            // T6
-            "clear" => {
-                let _ = continuation::expire_live(&db.conn, &ctx.session_id, ctx.ts_ms);
-            }
-            "compact" | "resume" => {
-                ctx.reconcile(&mut db);
-                ctx.deliver(&mut db, Channel::SessionStart);
-            }
-            _ => {}
-        }
-    }
-    // Channel 1b: a capsule the user staged with `velra restore`.
-    //
-    // Deliberately outside the block above. Staged delivery reads one file and
-    // touches no table, so a database that is locked, missing or unopenable
-    // must not take it down with it — the event itself has already gone to the
-    // spool by this point, and the user's restore is the last thing that should
-    // be lost to a lock they will never hear about.
-    //
-    // It runs *after* the continuation so that on `compact`/`resume`, where
-    // both could in principle fire, the in-session path wins: its exactly-once
-    // accounting lives in the database, whereas a staged capsule that loses the
-    // race is simply left staged by the `emit` refusal.
-    //
-    // Which sources are eligible is not decided here. `claim_with` compares the
-    // source against the capsule's own `deliver_on`, so the three arms above
-    // leave a `velra restore` capsule — which names `startup` — untouched.
-    ctx.deliver_staged(&source);
-    if matches!(source.as_str(), "startup" | "clear")
-        && !emitted()
-        && ctx.on(Feature::PlanSuggestion)
-    {
+    ctx.store(ev, Role::HookAppend);
+    if matches!(source.as_str(), "startup" | "clear") && ctx.on(Feature::PlanSuggestion) {
         ctx.add_context(PLAN_SUGGESTION);
     }
     Ok(())
@@ -1074,8 +785,9 @@ fn session_start(ctx: &Ctx<'_>) -> Result<(), String> {
 const PLAN_SUGGESTION: &str =
     "From Velra, which keeps a local record of this work so that a later \
 session can continue it: for work that takes several steps, write a short task list with your task \
-tool before the first edit, and mark items as they are finished. Skip it for small fixes and for \
-questions. No need to mention this.";
+tool before the first edit, and mark items as they are finished. Without such a tool, say in the \
+last message of a turn what comes next. Skip it for small fixes and for questions. No need to \
+mention this.";
 
 /// A typed `/pickup`: adds the handoff, or the list to choose from, to the
 /// message. Without it -- no time, no database -- the skill has the agent run
@@ -1196,21 +908,11 @@ fn user_prompt_submit(ctx: &Ctx<'_>) -> Result<(), String> {
     let Some(mut db) = ctx.store(ev, Role::HookDelivery) else {
         return Ok(());
     };
-    ctx.ingest_evidence(&mut db);
-    ctx.reconcile(&mut db);
     if let Some(arg) = ctx.input.prompt.as_deref().and_then(pickup::typed) {
         pick_up(ctx, &mut db, &arg);
-        if emitted() {
-            return Ok(());
-        }
     }
-    ctx.deliver(&mut db, Channel::UserPrompt);
     Ok(())
 }
-
-/// Spool files a prompt ingests, at most, before deciding on a re-emission.
-/// Measured at about a millisecond a file on Windows (DECISIONS D120).
-const EVIDENCE_INGEST_MAX: usize = 32;
 
 /// A `UserPromptSubmit` whose input exceeds [`PROMPT_MAX_STDIN`]: recorded
 /// without parsing, as a prompt of `total` bytes that was not processed.
@@ -1508,23 +1210,6 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
     }
     let ev = ctx.new_event(payload);
     ctx.append_with(&mut db, &ev);
-    // Delivery channel 2 / confirmation evidence (T3).
-    match continuation::live(&db.conn, &ctx.session_id) {
-        Ok(Some(live)) => {
-            if live.state == ContinuationState::Pending && !failure {
-                ctx.deliver(&mut db, Channel::PostTool);
-            } else {
-                ctx.reconcile(&mut db);
-            }
-        }
-        Ok(None) => {}
-        Err(e) => log::debug(
-            Some(ctx.home),
-            &ctx.label,
-            Some(&ctx.session_id),
-            format!("live lookup: {e}"),
-        ),
-    }
     if committed {
         ask_to_amend(ctx, ti.command.as_deref().unwrap_or(""));
     }
@@ -1589,7 +1274,6 @@ fn stop(ctx: &Ctx<'_>) -> Result<(), String> {
         Some(deadline),
     ));
     ctx.append_with(&mut db, &ctx.new_event(payload));
-    ctx.reconcile(&mut db);
     if ctx.agent_id.is_none() {
         turn_ended(ctx, &mut db);
     }
@@ -1658,166 +1342,20 @@ fn write_state_file(
 fn session_end(ctx: &Ctx<'_>) -> Result<(), String> {
     let reason = ctx.input.reason.clone().unwrap_or_default();
     let payload = Payload {
-        reason: Some(reason.clone()),
+        reason: Some(reason),
         ..Default::default()
     };
-    let Some(db) = ctx.store(ctx.new_event(payload), Role::HookAppend) else {
-        return Ok(());
-    };
-    if matches!(reason.as_str(), "clear" | "logout") {
-        let _ = continuation::expire_live(&db.conn, &ctx.session_id, ctx.ts_ms);
-    }
+    ctx.store(ctx.new_event(payload), Role::HookAppend);
     Ok(())
 }
 
-fn post_compact(ctx: &Ctx<'_>) -> Result<(), String> {
-    let summary = ctx
-        .input
-        .summary_text()
-        .map(|s| normalize::redact_capped(s, limits::SUMMARY));
-    let mut payload = Payload {
-        trigger: ctx.input.trigger.clone(),
-        summary: summary.clone(),
-        ..Default::default()
-    };
-    normalize::enforce_budget(&mut payload, limits::POST_COMPACT_PAYLOAD);
-    let Some(db) = ctx.store(ctx.new_event(payload), Role::HookAppend) else {
-        return Ok(());
-    };
-    if let Some(summary) = summary {
-        if let Err(e) =
-            checkpoint::record_native_summary(&db.conn, &ctx.session_id, ctx.ts_ms, &summary)
-        {
-            log::debug(
-                Some(ctx.home),
-                &ctx.label,
-                Some(&ctx.session_id),
-                format!("native summary: {e}"),
-            );
-        }
-    }
-    Ok(())
-}
-
-fn spool_checkpoint_request(ctx: &Ctx<'_>, trigger: &str) {
-    ctx.spool(&checkpoint_request_event(ctx, trigger));
-}
-
-fn checkpoint_request_event(ctx: &Ctx<'_>, trigger: &str) -> NewEvent {
-    let mut ev = ctx.new_event(Payload {
-        trigger: Some(trigger.to_string()),
-        partial: Some(true),
-        ..Default::default()
-    });
-    ev.hook_event = he::CHECKPOINT_REQUEST.to_string();
-    ev.dedupe_key = velra_core::event::dedupe_key(
-        he::CHECKPOINT_REQUEST,
-        &ctx.session_id,
-        None,
-        None,
-        ctx.ts_ms,
-        ctx.agent_id.as_deref(),
-    );
-    ev
-}
-
-fn pre_compact(ctx: &Ctx<'_>) -> Result<(), String> {
-    let trigger_text = ctx
-        .input
-        .trigger
-        .clone()
-        .unwrap_or_else(|| "auto".to_string());
-    let trigger = Trigger::parse(&trigger_text).unwrap_or(Trigger::Auto);
-    let payload = Payload {
-        trigger: Some(trigger_text.clone()),
-        custom_instructions: Some(ctx.input.has_custom_instructions()),
-        ..Default::default()
-    };
-    let ev = ctx.new_event(payload);
-    // Both armed before the open (D145): a deadline anywhere before the
-    // checkpoint is committed leaves a request the reducer turns into one.
-    // One that lands after it is settled by the checkpoint and ignored.
-    let request = checkpoint_request_event(ctx, &trigger_text);
-    let spool_dir = home::spool_dir(ctx.home);
-    arm_pending(spool_dir.clone(), &ev);
-    arm_also(spool_dir.clone(), &request);
-    let Some(mut db) = ctx.open_db(Role::PreCompact) else {
-        ctx.spool(&ev);
-        spool_checkpoint_request(ctx, &trigger_text);
-        return Ok(());
-    };
-    ctx.append_with(&mut db, &ev);
-    arm_pending(spool_dir, &request);
-
-    // Bounded reducer pass; anything left unreduced makes the checkpoint partial.
-    let deadline = Instant::now() + Duration::from_millis(PRECOMPACT_REDUCE_MS);
-    let render = ctx.config.render();
-    let stats = reducer::reduce(
-        &mut db.conn,
-        &ReduceOptions {
-            deadline: Some(deadline),
-            batch: 50,
-            spool_dir: None,
-            render,
-        },
-    )
-    .unwrap_or_default();
-    let watermark = db::cursor(&db.conn).unwrap_or(0);
-    let request = CheckpointRequest {
-        session_id: &ctx.session_id,
-        trigger,
-        created_ms: ctx.ts_ms,
-        partial: !stats.caught_up,
-        watermark,
-    };
-    let tx = match db
-        .conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-    {
-        Ok(tx) => tx,
-        Err(_) => {
-            spool_checkpoint_request(ctx, &trigger_text);
-            return Ok(());
-        }
-    };
-    match checkpoint::create_in_tx(&tx, &request, &render) {
-        Ok(Some(info)) => {
-            if tx.commit().is_ok() {
-                disarm_pending();
-                let msg = serde_json::json!({
-                    "systemMessage": format!("\u{26a1} Velra checkpoint saved: {}", info.summary),
-                });
-                emit(&msg.to_string());
-            } else {
-                spool_checkpoint_request(ctx, &trigger_text);
-            }
-        }
-        // Nothing worth saving (§15.2 step 4): no checkpoint, empty stdout.
-        Ok(None) => {
-            let _ = tx.commit();
-            disarm_pending();
-        }
-        Err(e) => {
-            drop(tx);
-            log::error(
-                Some(ctx.home),
-                &ctx.label,
-                Some(&ctx.session_id),
-                format!("checkpoint failed: {e}"),
-            );
-            spool_checkpoint_request(ctx, &trigger_text);
-        }
-    }
-    Ok(())
-}
-
-/// The asynchronous reduction, and the state file after it: an agent killed
-/// in the middle of a turn never reaches the Stop hook.
+/// The asynchronous reduction, and after it what the disk shows: what changed
+/// files hold, and the state file. An agent killed in the middle of a turn
+/// never reaches the Stop hook.
 fn run_reduce(home: &Path, ts_ms: i64, raw: &[u8], started: &Instant) -> Result<(), String> {
     if home::ensure_home(home).is_err() {
         return Ok(());
     }
-    let config = Config::load(home);
     let Ok(mut db) = Db::open(&home::db_path(home), Role::Reduce) else {
         return Ok(());
     };
@@ -1825,7 +1363,6 @@ fn run_reduce(home: &Path, ts_ms: i64, raw: &[u8], started: &Instant) -> Result<
         deadline: Some(Instant::now() + Duration::from_millis(REDUCE_DEADLINE_MS)),
         batch: reducer::BATCH,
         spool_dir: Some(home::spool_dir(home)),
-        render: config.render(),
     };
     match reducer::reduce(&mut db.conn, &opts) {
         Ok(stats) => {
@@ -1843,15 +1380,18 @@ fn run_reduce(home: &Path, ts_ms: i64, raw: &[u8], started: &Instant) -> Result<
             if let (Some(session_id), true) = (session_id, stats.caught_up) {
                 let mut ctx = Ctx::new(home, "reduce", ts_ms, input, session_id, false);
                 ctx.started = *started;
-                if ctx.is_git && ctx.on(Feature::StateFile) {
-                    let written = handoff::since_ms(&db.conn, &ctx.session_id).and_then(|since| {
-                        let until = ctx.at(REDUCE_DEADLINE_MS);
-                        let seen = changes::since(&ctx.root, since, Some(until));
-                        write_state_file(&ctx, &db.conn, &seen, time::local_offset_secs(ts_ms))
-                    });
-                    if let Err(e) = written {
-                        log::debug(Some(home), "reduce", None, format!("state file: {e}"));
+                let file_on = ctx.is_git && ctx.on(Feature::StateFile);
+                let looked = handoff::since_ms(&db.conn, &ctx.session_id).and_then(|since| {
+                    let until = Some(ctx.at(REDUCE_DEADLINE_MS));
+                    let seen = changes::since(&ctx.root, since, until);
+                    changes::remember(&db.conn, &ctx.project_id, &ctx.root, &seen, until)?;
+                    if file_on {
+                        write_state_file(&ctx, &db.conn, &seen, time::local_offset_secs(ts_ms))?;
                     }
+                    Ok(())
+                });
+                if let Err(e) = looked {
+                    log::debug(Some(home), "reduce", None, format!("after reducing: {e}"));
                 }
             }
             Ok(())

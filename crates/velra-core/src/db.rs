@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Schema v1 (§10.4) plus secondary indexes used by the reducer and renderer.
 const SCHEMA_V1: &str = r#"
@@ -168,15 +168,35 @@ CREATE INDEX constraints_live ON constraints(session_id, epoch, id)
   WHERE superseded_ms IS NULL;
 "#;
 
+/// Schema v4: what files on disk held, and no more compaction capsules.
+///
+/// `disk_versions` is what a file held from the moment it last changed, as
+/// Velra found it, whoever changed it (`crate::changes::remember`). It is an
+/// observation of the disk, not derived from events, so rebuilding a session
+/// leaves it alone.
+///
+/// The four dropped tables held the capsules Velra used to write back after a
+/// compaction and what became of them. Nothing reads them any more (D169).
+const SCHEMA_V4: &str = r#"
+DROP TABLE IF EXISTS injections;
+DROP TABLE IF EXISTS continuations;
+DROP TABLE IF EXISTS compactions;
+DROP TABLE IF EXISTS checkpoints;
+CREATE TABLE disk_versions (
+  project_id TEXT NOT NULL, path TEXT NOT NULL, changed_ms INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  PRIMARY KEY (project_id, path, changed_ms)
+) STRICT, WITHOUT ROWID;
+"#;
+
 /// Forward-only migrations; index `i` upgrades from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
+const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
 
 /// Connection role, which determines lock waiting (§10.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     HookAppend,
     HookDelivery,
-    PreCompact,
     Reduce,
     Cli,
 }
@@ -185,7 +205,6 @@ impl Role {
     pub fn busy_timeout(self) -> Duration {
         Duration::from_millis(match self {
             Role::HookAppend | Role::HookDelivery => 100,
-            Role::PreCompact => 50,
             Role::Reduce => 1_000,
             Role::Cli => 5_000,
         })
@@ -743,7 +762,7 @@ mod tests {
         drop(Db::open(&p, Role::Cli).unwrap());
         let holder = Db::open(&p, Role::Cli).unwrap();
         holder.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
-        for (role, budget_ms) in [(Role::PreCompact, 50u64), (Role::HookAppend, 100)] {
+        for (role, budget_ms) in [(Role::HookAppend, 100u64)] {
             let budget = Duration::from_millis(budget_ms);
             let db = Db::open(&p, role).unwrap();
             let mut own: Vec<Duration> = Vec::new();
@@ -889,22 +908,6 @@ mod tests {
         drop(db);
         let db = Db::open(&p, Role::HookAppend).unwrap();
         assert_eq!(user_version(&db.conn).unwrap(), SCHEMA_VERSION);
-    }
-
-    #[test]
-    fn checkpoints_are_immutable() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Db::open(&dir.path().join("v.db"), Role::Cli).unwrap();
-        db.conn
-            .execute(
-                "INSERT INTO checkpoints VALUES ('ckpt_1','s','p',1,0,'manual',NULL,NULL,0,0,1,'c',1,'{}')",
-                [],
-            )
-            .unwrap();
-        assert!(db
-            .conn
-            .execute("UPDATE checkpoints SET capsule = 'x'", [])
-            .is_err());
     }
 
     #[test]

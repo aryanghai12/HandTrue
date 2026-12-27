@@ -485,6 +485,82 @@ fn what_was_picked_up_is_handed_on() {
     );
 }
 
+/// Switching a branch and back, or merging it, writes every file anew with the
+/// content it had. The first real pickup after a merge said "66 files changed
+/// since" of a tree Git calls identical (D170).
+#[test]
+fn a_file_written_again_with_the_same_content_has_not_changed() {
+    let mut a = Agent::new();
+    a.session(A);
+    a.prompt("make the ledger round half to even in every module");
+    let files = ["src/a.py", "src/b.py", "tests/test_a.py"];
+    a.tool("Bash", json!({"command": "python gen.py"}), |env| {
+        for f in files {
+            env.write_file(f, "ROUND_HALF_EVEN\n");
+        }
+        Ok(json!({"stdout": "", "stderr": "", "interrupted": false}))
+    });
+    a.batch();
+    tick();
+    a.passes("pytest -q", "12 passed in 0.4s");
+    a.stop("All three modules round half to even.");
+    a.batch();
+
+    // git checkout main; git merge work
+    let write = |a: &Agent, text: &str| {
+        tick();
+        for f in files {
+            a.env.write_file(f, text);
+        }
+    };
+    write(&a, "ROUND_HALF_UP\n");
+    write(&a, "ROUND_HALF_EVEN\n");
+    let text = a.pickup(B, "");
+    has(&text, &["PASSED `pytest -q`", "no changes since"]);
+
+    // A file that is different still is.
+    tick();
+    a.env.write_file("src/b.py", "ROUND_DOWN\n");
+    let (_, text) = a.velra(&["pickup", A]);
+    has(&text, &["changed since: src/b.py"]);
+    assert!(!text.contains("changed since: src/a.py"), "{text}");
+}
+
+/// A failure the next session cleared is not handed on, and the files it named
+/// are not where the work is.
+#[test]
+fn a_failure_cleared_by_a_later_session_is_not_handed_on() {
+    let mut a = Agent::new();
+    a.env
+        .write_file("tests/test_ledger.py", "def test_total(): ...\n");
+    a.session(A);
+    a.prompt("fix the total in the ledger so that the suite passes");
+    a.fails(
+        "pytest tests/test_ledger.py -q",
+        "tests/test_ledger.py:1: AssertionError\nFAILED tests/test_ledger.py::test_total - x\n1 failed in 0.1s",
+    );
+    a.stop("The total is still wrong.");
+    a.batch();
+    let text = a.pickup(B, "");
+    has(
+        &text,
+        &[
+            "FAILED `pytest tests/test_ledger.py -q`",
+            "named by a check that still fails",
+        ],
+    );
+    tick();
+    a.passes("pytest -q", "12 passed in 0.4s");
+    a.stop("Fixed.");
+    a.batch();
+    let text = a.pickup(C, "");
+    has(&text, &["PASSED `pytest -q`"]);
+    assert!(
+        !text.contains("FAILED") && !text.contains("still fails"),
+        "{text}"
+    );
+}
+
 #[test]
 fn the_line_and_the_state_file_follow_the_work() {
     let mut a = Agent::new();

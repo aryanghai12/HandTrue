@@ -1,41 +1,18 @@
-//! Exact continuation state across restore (v0.1.2 retention fix, D64).
+//! What a session under pressure hands over: its exact identifiers, and not the
+//! noise around them (D64).
 //!
-//! The v0.1.2 Token-Burn qualification restored four sessions and every one of
-//! them lost an identifier the next session needed, while the ledger still
-//! held it. Tracing each loss to its first layer found three mechanisms:
-//!
-//! 1. **snapshot, superseded intent** -- the only message naming the next
-//!    function was superseded by a sign-off, and the snapshot carries one
-//!    `LATEST` message.
-//! 2. **snapshot, command-level failures** -- a test that failed and was then
-//!    fixed disappeared once a newer run of the same command failed on
-//!    something else, because failures were modelled per command, not per test.
-//! 3. **renderer, budget** -- the failing test's name lived only in failure
-//!    excerpt lines, which the ladder cut from eight to zero while it kept
-//!    lower-density lines.
-//!
-//! Each is reproduced below in a session about something else entirely, so the
-//! tests pin the generic behaviour rather than the benchmark's fixture. The last
-//! group checks the other side of the trade: that genuine noise still goes.
+//! The sessions here are about something else than any benchmark's fixture, so
+//! the tests pin the general behaviour.
 
 mod common;
 
 use common::Log;
-use velra_core::model::Trigger;
-use velra_core::provenance::{self, Presence, TraceInputs};
-use velra_core::render::{RenderConfig, DEFAULT_BUDGET_TOKENS};
-use velra_core::restore::{self, RestoreRequest};
-use velra_core::snapshot::SnapshotMeta;
+use velra_core::handoff::BUDGET_TOKENS;
 use velra_core::text::estimate_tokens;
-
-const DEFAULT: RenderConfig = RenderConfig {
-    budget_tokens: DEFAULT_BUDGET_TOKENS,
-};
 
 /// A session under real budget pressure: a long objective, three stated
 /// constraints, reverted attempts on two files, edits, a wide read sweep and a
-/// noisy failing suite. Every capsule below renders well past the target at
-/// full detail, so the ladder has to choose.
+/// noisy failing suite.
 fn busy_session(log: &mut Log) {
     for (f, v) in [
         ("src/http/codec.rs", "fn parse_header() {}\n"),
@@ -85,40 +62,26 @@ fn busy_session(log: &mut Log) {
     }
 }
 
-fn capsule(log: &mut Log) -> String {
-    let c = log.capsule();
-    assert!(
-        estimate_tokens(&c) <= DEFAULT_BUDGET_TOKENS,
-        "the budget still holds: {} tokens\n{c}",
-        estimate_tokens(&c)
-    );
-    c
-}
-
-// ------------------------------------------------------------ the categories
-
-/// ACTIVE_FAILURE, and root cause 3: the exact failing test survives the ladder.
+/// The goal, the rules, the failure, the rejected route and the files, by
+/// their exact names, within the budget.
 #[test]
-fn exact_failing_test_identifier_is_retained_under_budget_pressure() {
-    let mut log = Log::new();
-    busy_session(&mut log);
-    let c = capsule(&mut log);
-    assert!(
-        c.contains("FAIL tests/test_codec.py::test_chunk_size_is_hex"),
-        "the failing test by its exact id:\n{c}"
-    );
-}
-
-/// NEXT_ACTION, and root cause 1: the directive survives a sign-off.
-#[test]
-fn exact_next_action_identifier_survives_a_later_sign_off() {
+fn every_exact_identifier_is_handed_over() {
     let mut log = Log::new();
     busy_session(&mut log);
     log.prompt("Next, look at parse_chunk_size in src/http/codec.rs. Don't change it yet.");
-    log.prompt("I have to go now. Leave everything as it is and stop here.");
-    let c = capsule(&mut log);
-    assert!(c.contains("[EARLIER_MESSAGE]"), "{c}");
-    assert!(c.contains("parse_chunk_size"), "the next function:\n{c}");
+    let text = log.text();
+    for m in [
+        "The HTTP codec rejects valid chunked bodies",
+        "Never raise MAX globally",
+        "FAILED `python -m pytest -q`",
+        "parse_chunk_size",
+        "src/http/limits.rs: changed `const MAX: usize = 8192;` to `const MAX: usize = 65536;`",
+        "undone by `git restore src/http/limits.rs`",
+        "tests/test_codec.py (1 lines; named by a check that still fails)",
+    ] {
+        assert!(text.contains(m), "{m} missing:\n{text}");
+    }
+    assert!(estimate_tokens(&text) <= BUDGET_TOKENS);
 }
 
 /// CURRENT_TASK, and root cause 2: a test the session fixed keeps its identity
@@ -155,239 +118,16 @@ fn a_fixed_target_test_keeps_its_exact_identity_and_status() {
         .find(|t| t.id == "tests/test_codec.py::test_chunk_size_is_hex")
         .expect("the fixed test is still tracked");
     assert!(!fixed.failing, "{fixed:?}");
-    let c = log.capsule();
+    let c = log.text();
     assert!(
-        c.contains("PASS tests/test_codec.py::test_chunk_size_is_hex | failed"),
+        c.contains("- tests/test_codec.py::test_chunk_size_is_hex failed "),
         "{c}"
     );
-    assert!(
-        c.contains("FAIL tests/test_limits.py::test_large_header_accepted"),
-        "{c}"
-    );
+    assert!(c.contains("FAILED `python -m pytest tests/ -q`"), "{c}");
     // Focus: the test the session worked on ranks first.
     assert_eq!(
         snap.tests[0].id,
         "tests/test_codec.py::test_chunk_size_is_hex"
-    );
-}
-
-/// RELEVANT_FILES: the file the task is about is named, whatever else goes.
-#[test]
-fn exact_relevant_file_is_retained() {
-    let mut log = Log::new();
-    busy_session(&mut log);
-    let c = capsule(&mut log);
-    assert!(
-        c.contains("src/http/codec.rs") || c.contains("tests/test_codec.py"),
-        "{c}"
-    );
-    assert!(c.contains("src/http/limits.rs"), "the reverted file:\n{c}");
-}
-
-/// CURRENT_TASK: the objective is carried verbatim at the head.
-#[test]
-fn exact_current_task_is_retained() {
-    let mut log = Log::new();
-    busy_session(&mut log);
-    let c = capsule(&mut log);
-    assert!(c.contains("[FIRST_MESSAGE]"), "{c}");
-    assert!(
-        c.contains("The HTTP codec rejects valid chunked bodies"),
-        "{c}"
-    );
-}
-
-/// STATED_CONSTRAINTS: the user's rules survive the ladder.
-#[test]
-fn exact_constraints_are_retained() {
-    let mut log = Log::new();
-    busy_session(&mut log);
-    let c = capsule(&mut log);
-    assert!(c.contains("Never raise MAX globally"), "{c}");
-}
-
-/// REJECTED_APPROACHES: the reverted attempts are listed by file.
-#[test]
-fn dead_ends_are_retained() {
-    let mut log = Log::new();
-    busy_session(&mut log);
-    let c = capsule(&mut log);
-    assert!(c.contains("[REVERTED_EDITS]"), "{c}");
-    assert!(
-        c.contains(
-            "src/http/limits.rs | 1 edit(s) | reverted via `git restore src/http/limits.rs`"
-        ),
-        "{c}"
-    );
-}
-
-/// Several reverts of one file share one header instead of repeating it.
-#[test]
-fn repeated_reverts_of_one_file_share_a_line() {
-    let mut log = Log::new();
-    log.env.write_file("src/window.py", "a <= x <= b\n");
-    log.prompt("fix the window boundary so month-end rows are counted once");
-    for attempt in ["a - 1 <= x <= b + 1\n", "a <= x < b\n", "a < x <= b\n"] {
-        log.edit("src/window.py", attempt);
-        log.edit("src/window.py", "a <= x <= b\n");
-    }
-    let c = log.capsule_at(900);
-    let headers = c
-        .lines()
-        .skip_while(|l| !l.starts_with("[REVERTED_EDITS]"))
-        .skip(1)
-        .take_while(|l| !l.starts_with('['))
-        .filter(|l| l.starts_with("- src/window.py |"))
-        .count();
-    assert_eq!(headers, 1, "one header for the file:\n{c}");
-    assert!(c.contains("3 reverts, 3 edit(s)"), "{c}");
-}
-
-// ----------------------------------------------------------- full pipeline
-
-/// Source events -> ledger -> snapshot -> restore -> staged capsule, offline,
-/// with every category's exact identifier checked at the far end and the
-/// diagnostic confirming no layer lost them.
-#[test]
-fn full_offline_pipeline_carries_every_exact_identifier() {
-    let mut log = Log::new();
-    busy_session(&mut log);
-    log.prompt("Next, look at parse_chunk_size in src/http/codec.rs. Don't change it yet.");
-    log.prompt("That's all for today, stop here.");
-    log.reduce();
-
-    let ws = log.env.project_id();
-    let session = log.session();
-    let staged = restore::build(
-        &log.db.conn,
-        &RestoreRequest {
-            workspace_id: &ws,
-            workspace_root: "/workspace",
-            source_session_id: &session,
-            now_ms: log.ts + 10_000,
-        },
-        &DEFAULT,
-    )
-    .expect("restore");
-    let dir = tempfile::tempdir().expect("tmp");
-    let path = dir.path().join("staged");
-    velra_core::staging::stage(&path, &staged).expect("stage");
-    let on_disk = velra_core::staging::peek(&path).expect("staged record");
-    assert_eq!(on_disk.capsule, staged.capsule);
-
-    let markers = [
-        "The HTTP codec rejects valid chunked bodies", // CURRENT_TASK
-        "tests/test_codec.py::test_chunk_size_is_hex", // ACTIVE_FAILURE
-        "parse_chunk_size",                            // NEXT_ACTION
-        "src/http/limits.rs",                          // DEAD_END / file
-        "Never raise MAX globally",                    // CONSTRAINT
-    ];
-    for m in markers {
-        assert!(
-            on_disk.capsule.contains(m),
-            "{m} missing:\n{}",
-            on_disk.capsule
-        );
-    }
-    assert!(on_disk.tokens <= DEFAULT_BUDGET_TOKENS);
-
-    let meta = SnapshotMeta {
-        checkpoint_id: "restore".into(),
-        created_ms: log.ts + 10_000,
-        trigger: Trigger::Cli,
-        partial: false,
-        preview: false,
-        restore: false,
-        tz_offset_secs: 0,
-    };
-    let inputs = TraceInputs {
-        meta: &meta,
-        cfg: &DEFAULT,
-        staged: Some(&on_disk.capsule),
-    };
-    for m in markers {
-        let t = provenance::trace_marker(&log.db.conn, &session, &inputs, m).expect("trace");
-        assert_eq!(t.first_loss, None, "{}", t.report());
-        let capsule = t
-            .layers
-            .iter()
-            .find(|l| l.layer == "capsule")
-            .expect("layer");
-        assert_eq!(capsule.presence, Presence::Present, "{}", t.report());
-    }
-}
-
-// ------------------------------------------------------------- diagnostic
-
-/// A marker only in a superseded message, when the latest message already
-/// names code, is lost at the snapshot -- and the diagnostic says why.
-#[test]
-fn the_diagnostic_names_a_superseded_intent() {
-    let mut log = Log::new();
-    log.prompt("migrate the settings loader to the new config format");
-    log.prompt("first check whether legacy_toml_shim is still imported anywhere");
-    log.prompt("now update src/config/loader.rs to read the new keys");
-    let session = log.session();
-    log.reduce();
-    let meta = SnapshotMeta {
-        checkpoint_id: "t".into(),
-        created_ms: log.ts + 1_000,
-        trigger: Trigger::Cli,
-        partial: false,
-        preview: false,
-        restore: false,
-        tz_offset_secs: 0,
-    };
-    let inputs = TraceInputs {
-        meta: &meta,
-        cfg: &DEFAULT,
-        staged: None,
-    };
-    let t = provenance::trace_marker(&log.db.conn, &session, &inputs, "legacy_toml_shim")
-        .expect("trace");
-    assert_eq!(t.first_loss, Some("snapshot"), "{}", t.report());
-    let reason = t.reason.clone().unwrap_or_default();
-    assert!(reason.contains("superseded"), "{}", t.report());
-    let capsule = t
-        .layers
-        .iter()
-        .find(|l| l.layer == "capsule")
-        .expect("layer");
-    assert_eq!(capsule.presence, Presence::Unavailable);
-}
-
-/// A marker the ladder removes is reported at the renderer with its rung.
-#[test]
-fn the_diagnostic_names_the_ladder_rung_that_removed_a_line() {
-    let mut log = Log::new();
-    busy_session(&mut log);
-    let session = log.session();
-    log.reduce();
-    let meta = SnapshotMeta {
-        checkpoint_id: "t".into(),
-        created_ms: log.ts + 1_000,
-        trigger: Trigger::Cli,
-        partial: false,
-        preview: false,
-        restore: false,
-        tz_offset_secs: 0,
-    };
-    let tight = RenderConfig { budget_tokens: 300 };
-    let inputs = TraceInputs {
-        meta: &meta,
-        cfg: &tight,
-        staged: None,
-    };
-    let t = provenance::trace_marker(&log.db.conn, &session, &inputs, "Never raise MAX globally")
-        .expect("trace");
-    assert_eq!(t.first_loss, Some("renderer"), "{}", t.report());
-    assert!(
-        t.reason
-            .as_deref()
-            .unwrap_or("")
-            .starts_with("budgeted out: removed by ladder rung `"),
-        "{}",
-        t.report()
     );
 }
 
@@ -412,17 +152,15 @@ fn genuinely_low_value_noise_is_still_discarded() {
     let outside = outside.to_string_lossy().replace('\\', "/");
     log.edit(&outside, "- remember the codec rule\n");
     log.prompt("Next, look at parse_chunk_size in src/http/codec.rs.");
-    let c = capsule(&mut log);
+    // By path: the fixture's clock makes every file "changed since".
+    let files: Vec<String> = log.handoff().files.into_iter().map(|f| f.path).collect();
     assert!(
-        !c.contains("src/misc/module_"),
-        "the read sweep is not carried:\n{c}"
+        !files
+            .iter()
+            .any(|f| f.contains("src/misc/module_") || f.contains("agent-notes")),
+        "neither the read sweep nor the note outside the workspace: {files:?}"
     );
-    assert!(
-        !c.contains("agent-notes"),
-        "the out-of-workspace note is not carried:\n{c}"
-    );
-    // The latest message names code, so no earlier message is carried.
-    assert!(!c.contains("[EARLIER_MESSAGE]"), "{c}");
+    assert!(files.iter().any(|f| f == "src/http/codec.rs"), "{files:?}");
 
     // And at full detail the note ranks below every workspace file.
     let snap = log.snapshot();
@@ -432,24 +170,6 @@ fn genuinely_low_value_noise_is_still_discarded() {
             assert!(!velra_core::snapshot::is_outside_workspace(&w.path));
         }
     }
-    assert_eq!(
-        snap.attempts.first().map(|a| a.path.as_str()),
-        Some("src/http/codec.rs"),
-        "the workspace edit leads [RECENT_EDITS] although the note is newer: {:?}",
-        snap.attempts
-    );
-}
-
-/// A sign-off is not an identifier, and a message with no code in it is never
-/// promoted over the latest one.
-#[test]
-fn messages_without_identifiers_are_not_carried_as_earlier_messages() {
-    let mut log = Log::new();
-    log.prompt("fix the flaky upload test in the storage client please");
-    log.prompt("can you take another look, something still feels off");
-    log.prompt("thanks, that is enough for today");
-    let snap = log.snapshot();
-    assert_eq!(snap.earlier, None, "{:?}", snap.earlier);
 }
 
 /// A whole-suite pass clears every tracked failure; a narrowed pass does not.

@@ -5,12 +5,10 @@ use assert_cmd::Command;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use velra_core::checkpoint::{self, CheckpointRequest};
 use velra_core::db::{Db, Role};
 use velra_core::event::{dedupe_key, NewEvent, Payload, ProjectInfo};
-use velra_core::model::Trigger;
-use velra_core::render::{RenderConfig, Snapshot};
-use velra_core::snapshot::SnapshotMeta;
+use velra_core::handoff::{self, Handoff};
+use velra_core::snapshot::Snapshot;
 use velra_core::{eventlog, hash, paths, reducer};
 
 /// The watchdog every test subprocess runs with. The production deadline is
@@ -758,59 +756,25 @@ impl Log {
         reducer::reduce_all(&mut self.db.conn, Some(&self.env.spool_dir())).expect("reduce");
     }
 
+    /// What the session's current epoch was about.
     pub fn snapshot(&mut self) -> Snapshot {
         self.reduce();
-        let meta = SnapshotMeta {
-            checkpoint_id: "ckpt_01TESTFIXTURE0000000000000".to_string(),
-            created_ms: self.ts + 1_000,
-            trigger: Trigger::Manual,
-            partial: false,
-            preview: false,
-            restore: false,
-            tz_offset_secs: 0,
-        };
-        velra_core::snapshot::build(&self.db.conn, &self.env.session.clone(), &meta)
+        let epoch = reducer::session_epoch(&self.db.conn, &self.env.session).expect("epoch");
+        velra_core::snapshot::build(&self.db.conn, &self.env.session, epoch, self.ts + 1_000)
             .expect("snapshot")
     }
 
-    pub fn capsule(&mut self) -> String {
-        let snap = self.snapshot();
-        velra_core::render::render(&snap, &RenderConfig::default()).text
-    }
-
-    /// Renders at an explicit budget.
-    ///
-    /// The shipped default is deliberately below the spec's 800 to absorb the
-    /// estimator's error (see `render::DEFAULT_BUDGET_TOKENS`). Tests about
-    /// *what the ladder keeps* rather than *what the default trims* pin the
-    /// spec figure here, so they keep testing section coverage instead of
-    /// silently becoming tests of the margin.
-    pub fn capsule_at(&mut self, budget_tokens: u32) -> String {
-        let snap = self.snapshot();
-        velra_core::render::render(&snap, &RenderConfig { budget_tokens }).text
-    }
-
-    /// Creates a checkpoint the way `pre-compact` does.
-    pub fn checkpoint(&mut self) -> String {
+    /// What `/pickup` hands over from this session.
+    pub fn handoff(&mut self) -> Handoff {
         self.reduce();
-        let session = self.env.session.clone();
-        let created = self.ts + 1_000;
-        let tx = self.db.conn.transaction().expect("tx");
-        let info = checkpoint::create_in_tx(
-            &tx,
-            &CheckpointRequest {
-                session_id: &session,
-                trigger: Trigger::Manual,
-                created_ms: created,
-                partial: false,
-                watermark: 0,
-            },
-            &RenderConfig::default(),
-        )
-        .expect("checkpoint")
-        .expect("something worth saving");
-        tx.commit().expect("commit");
-        info.checkpoint_id
+        handoff::load(&self.db.conn, &self.env.session, self.ts + 1_000, 0, None)
+            .expect("handoff")
+            .expect("something to hand over")
+    }
+
+    /// [`Log::handoff`] as the model reads it.
+    pub fn text(&mut self) -> String {
+        self.handoff().for_model()
     }
 
     pub fn edits(&self) -> Vec<(String, String, Option<String>)> {
@@ -886,12 +850,4 @@ fn first_diff_line(old: &str, new: &str) -> Option<String> {
             }
         }
     }
-}
-
-/// Snapshot settings so golden capsules live in `tests/golden/capsule`.
-pub fn golden_capsule(name: &str, text: &str) {
-    let mut settings = insta::Settings::clone_current();
-    settings.set_snapshot_path("../../../../tests/golden/capsule");
-    settings.set_prepend_module_to_snapshot(false);
-    settings.bind(|| insta::assert_snapshot!(name, text));
 }

@@ -897,7 +897,6 @@ mod reducer_props {
     use std::path::Path;
     use velra_core::db::{Db, Role};
     use velra_core::event::{NewEvent, ProjectInfo};
-    use velra_core::model::Trigger;
     use velra_core::{eventlog, reducer, spool};
 
     #[derive(Debug, Clone)]
@@ -1040,7 +1039,7 @@ mod reducer_props {
     }
 
     /// Everything the reducer derived, with row ids replaced by the dedupe
-    /// key of the event they came from, plus each session's capsule.
+    /// key of the event they came from, plus each session's handoff.
     fn state(conn: &Connection) -> String {
         let mut out = Vec::new();
         let ev = "(SELECT dedupe_key FROM events WHERE id = {})";
@@ -1068,18 +1067,11 @@ mod reducer_props {
             .map(|r| r.unwrap())
             .collect();
         for s in sessions {
-            let meta = velra_core::snapshot::SnapshotMeta {
-                checkpoint_id: "ckpt_01PROPERTY0000000000000000".into(),
-                created_ms: super::common::BASE_MS + 10_000_000,
-                trigger: Trigger::Manual,
-                partial: false,
-                preview: false,
-                restore: false,
-                tz_offset_secs: 0,
-            };
-            let snap = velra_core::snapshot::build(conn, &s, &meta).unwrap();
-            out.push(format!("== capsule {s}"));
-            out.push(velra_core::render::render(&snap, &Default::default()).text);
+            let now = super::common::BASE_MS + 10_000_000;
+            let seen = velra_core::changes::Changes::unknown();
+            let h = velra_core::handoff::load_seen(conn, &s, now, 0, &seen).unwrap();
+            out.push(format!("== handoff {s}"));
+            out.push(h.map(|h| h.for_model()).unwrap_or_default());
         }
         out.join("\n")
     }
@@ -1480,424 +1472,6 @@ fn enable_killed_at_every_point_of_a_write_leaves_the_settings_intact() {
     }
 }
 
-// ----------------------------------- continuation lifecycle through the hooks
-
-#[cfg(feature = "fault-injection")]
-mod lifecycle_model {
-    use super::common::Env;
-    use serde_json::{json, Value};
-    use std::collections::HashMap;
-    use std::io::{BufRead, Write};
-    use std::time::Duration;
-    use velra_core::continuation::MAX_ATTACH;
-
-    struct Xorshift(u64);
-    impl Xorshift {
-        fn next(&mut self) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0
-        }
-        fn below(&mut self, n: u64) -> u64 {
-            self.next() % n
-        }
-    }
-
-    #[derive(Debug, Clone, Copy)]
-    enum Op {
-        PreCompact,
-        Start(&'static str),
-        Prompt,
-        Tool,
-        Stop,
-        End(&'static str),
-        /// A session start killed after its capsule reached stdout and
-        /// before the delivery committed.
-        KillStart,
-        /// The same, on the prompt channel.
-        KillPrompt,
-    }
-
-    const OPS: [Op; 12] = [
-        Op::PreCompact,
-        Op::Start("compact"),
-        Op::Start("clear"),
-        Op::Start("resume"),
-        Op::Start("startup"),
-        Op::Prompt,
-        Op::Tool,
-        Op::Stop,
-        Op::End("clear"),
-        Op::End("prompt_input_exit"),
-        Op::KillStart,
-        Op::KillPrompt,
-    ];
-
-    fn payload(env: &Env, session: &str, op: Op, n: u64) -> (&'static str, Value) {
-        let mut p = env.base_payload("x");
-        p["session_id"] = json!(session);
-        let (sub, event) = match op {
-            Op::PreCompact => ("pre-compact", "PreCompact"),
-            Op::Start(_) | Op::KillStart => ("session-start", "SessionStart"),
-            Op::Prompt | Op::KillPrompt => ("user-prompt-submit", "UserPromptSubmit"),
-            Op::Tool => ("post-tool-use", "PostToolUse"),
-            Op::Stop => ("stop", "Stop"),
-            Op::End(_) => ("session-end", "SessionEnd"),
-        };
-        p["hook_event_name"] = json!(event);
-        match op {
-            Op::PreCompact => p["trigger"] = json!("manual"),
-            Op::Start(src) => p["source"] = json!(src),
-            Op::KillStart => p["source"] = json!("compact"),
-            Op::Prompt | Op::KillPrompt => {
-                p["prompt"] = json!("what should we try next?");
-                p["prompt_id"] = json!(format!("{session}-p{n}"));
-            }
-            Op::Tool => {
-                p["tool_name"] = json!("Read");
-                p["tool_use_id"] = json!(format!("{session}-t{n}"));
-                p["tool_input"] = json!({"file_path": env.project.join("src/a.rs")});
-            }
-            Op::End(reason) => p["reason"] = json!(reason),
-            Op::Stop => p["stop_hook_active"] = json!(false),
-        }
-        (sub, p)
-    }
-
-    /// Runs a hook; for a `Kill*` op, kills it once its first line of
-    /// output arrives (it is then stalled between the write and the
-    /// commit). Returns its stdout and whether it was killed.
-    fn run(env: &Env, sub: &str, p: &Value, kill: bool) -> (String, bool) {
-        if !kill {
-            let out = env.hook(sub, p);
-            assert_eq!(out.code, 0, "{sub}: {}", out.stderr);
-            assert!(out.stderr.is_empty(), "{sub}: {}", out.stderr);
-            return (out.stdout, false);
-        }
-        #[allow(deprecated)]
-        let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("velra"))
-            .env("VELRA_HOME", &env.home)
-            .env("CLAUDE_CONFIG_DIR", &env.config)
-            .env("CLAUDE_PROJECT_DIR", &env.project)
-            .env("VELRA_TEST_WATCHDOG_MS", "60000")
-            .env("VELRA_TEST_STALL_AFTER_CONTINUATION_EMIT_MS", "30000")
-            .current_dir(&env.project)
-            .args(["hook", sub])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(p.to_string().as_bytes())
-            .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = std::io::BufReader::new(stdout).read_line(&mut line);
-            let _ = tx.send(line);
-        });
-        match rx.recv_timeout(Duration::from_secs(10)) {
-            // Nothing to deliver: it ends by itself, with no output.
-            Ok(line) if line.is_empty() => {
-                child.wait().unwrap();
-                (String::new(), false)
-            }
-            Ok(line) => {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                (line, true)
-            }
-            Err(_) => {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("{sub}: no output and no exit within 10 s");
-            }
-        }
-    }
-
-    fn delivered(stdout: &str) -> Option<String> {
-        let v: Value = serde_json::from_str(stdout.trim_end()).ok()?;
-        v["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .map(str::to_string)
-    }
-
-    fn scalar(env: &Env, sql: &str) -> i64 {
-        env.open_db().conn.query_row(sql, [], |r| r.get(0)).unwrap()
-    }
-
-    /// A checkpoint's session, capsule and continuation state.
-    type Checkpoint = (String, String, Option<String>);
-
-    /// Checkpoint id -> its session, capsule and state.
-    fn checkpoints(env: &Env) -> HashMap<String, Checkpoint> {
-        let db = env.open_db();
-        let mut stmt = db
-            .conn
-            .prepare(
-                "SELECT k.checkpoint_id, k.session_id, k.capsule, c.state FROM checkpoints k \
-                 LEFT JOIN continuations c ON c.checkpoint_id = k.checkpoint_id",
-            )
-            .unwrap();
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
-            })
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect();
-        rows
-    }
-
-    fn work(env: &Env, session: &str) {
-        let file = env.project.join("src/a.rs");
-        let mut p = env.base_payload("UserPromptSubmit");
-        p["session_id"] = json!(session);
-        p["prompt"] = json!(format!(
-            "fix the flaky logout test ({session}); keep the cookie behaviour"
-        ));
-        p["prompt_id"] = json!(format!("{session}-first"));
-        env.hook("user-prompt-submit", &p).assert_contract();
-        let mut p = env.base_payload("PostToolUse");
-        p["session_id"] = json!(session);
-        p["tool_name"] = json!("Edit");
-        p["tool_use_id"] = json!(format!("{session}-edit"));
-        p["tool_input"] = json!({"file_path": file, "old_string": "v0", "new_string": "v1"});
-        p["tool_response"] = json!({"filePath": file, "originalFile": "v0\n"});
-        env.hook("post-tool-use", &p).assert_contract();
-    }
-
-    /// The accepted worst case of emit-then-commit (D36, §18), measured with
-    /// a hard kill rather than the watchdog (which D114 made safe): a
-    /// session start killed after its capsule reached stdout, before the
-    /// delivery committed. Its transaction rolls back, so the continuation
-    /// is still PENDING and the next channel writes it once more -- and
-    /// then never again.
-    #[test]
-    fn a_hard_kill_between_write_and_commit_costs_exactly_one_more_write() {
-        let env = Env::new();
-        env.write_file("src/a.rs", "v1\n");
-        work(&env, "session-a");
-        let (sub, p) = payload(&env, "session-a", Op::PreCompact, 0);
-        run(&env, sub, &p, false);
-        let (sub, p) = payload(&env, "session-a", Op::KillStart, 1);
-        let (first, killed) = run(&env, sub, &p, true);
-        assert!(killed && delivered(&first).is_some(), "{first}");
-        assert_eq!(
-            scalar(&env, "SELECT COUNT(*) FROM injections"),
-            0,
-            "rolled back"
-        );
-        let state = |env: &Env| {
-            env.open_db()
-                .conn
-                .query_row("SELECT state FROM continuations", [], |r| {
-                    r.get::<_, String>(0)
-                })
-                .unwrap()
-        };
-        assert_eq!(state(&env), "PENDING");
-        let mut written = 1;
-        for (n, op) in [
-            Op::Tool,
-            Op::Prompt,
-            Op::Tool,
-            Op::Start("compact"),
-            Op::Prompt,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let (sub, p) = payload(&env, "session-a", op, 10 + n as u64);
-            let (out, _) = run(&env, sub, &p, false);
-            if delivered(&out).is_some() {
-                written += 1;
-            }
-        }
-        assert_eq!(written, 2, "the capsule was written {written} times");
-        assert_eq!(scalar(&env, "SELECT COUNT(*) FROM injections"), 1);
-        assert_eq!(state(&env), "CONFIRMED");
-    }
-
-    /// The process that started the hook -- Claude Code -- is gone: nobody
-    /// reads the hook's stdout. Writing the capsule fails; the delivery is
-    /// rolled back, not recorded, and the capsule is still there for the
-    /// session's next hook. The hook itself still exits 0 without a word on
-    /// stderr (nobody would read that either).
-    #[test]
-    fn a_session_start_whose_reader_is_gone_delivers_nothing_and_keeps_the_capsule() {
-        let env = Env::new();
-        env.write_file("src/a.rs", "v1\n");
-        work(&env, "session-a");
-        let (sub, p) = payload(&env, "session-a", Op::PreCompact, 0);
-        run(&env, sub, &p, false);
-        let (sub, p) = payload(&env, "session-a", Op::Start("compact"), 1);
-        #[allow(deprecated)]
-        let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("velra"))
-            .env("VELRA_HOME", &env.home)
-            .env("CLAUDE_CONFIG_DIR", &env.config)
-            .env("CLAUDE_PROJECT_DIR", &env.project)
-            .env("VELRA_TEST_WATCHDOG_MS", "60000")
-            .current_dir(&env.project)
-            .args(["hook", sub])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        // The reader goes away before the hook has written anything.
-        drop(child.stdout.take());
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(p.to_string().as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert_eq!(out.status.code(), Some(0));
-        assert!(
-            out.stderr.is_empty(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(scalar(&env, "SELECT COUNT(*) FROM injections"), 0);
-        let state: String = env
-            .open_db()
-            .conn
-            .query_row("SELECT state FROM continuations", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(state, "PENDING");
-        let (sub, p) = payload(&env, "session-a", Op::Tool, 2);
-        let (out, _) = run(&env, sub, &p, false);
-        assert!(
-            delivered(&out).is_some(),
-            "the next hook delivers it: {out}"
-        );
-        assert_eq!(scalar(&env, "SELECT COUNT(*) FROM injections"), 1);
-    }
-
-    /// Random lifecycles of two sessions in one workspace, through the real
-    /// hook binary, with hard kills between a capsule's write and its
-    /// commit. After every step:
-    ///
-    /// * a capsule written in a session's hook is one of *that* session's
-    ///   checkpoints, and one that was live (PENDING / ATTACHED) before the
-    ///   step -- never another session's, never a delivered-and-confirmed,
-    ///   superseded or expired one;
-    /// * at most one live continuation per session; `attach_count` within
-    ///   `MAX_ATTACH`; CONFIRMED only after an injection;
-    /// * no orphan rows: every injection and continuation belongs to a
-    ///   checkpoint of the same session;
-    /// * a checkpoint's capsule is written at most once per recorded
-    ///   injection plus once per kill that interrupted its commit.
-    #[test]
-    fn random_lifecycles_with_hard_kills_keep_every_continuation_invariant() {
-        let seeds: Vec<u64> = std::env::var("VELRA_LIFECYCLE_SEEDS")
-            .ok()
-            .map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect())
-            .unwrap_or_else(|| vec![0x9E37_79B9, 0xC0FF_EE11, 0x1234_5678, 0xDEAD_BEEF]);
-        let steps: u64 = std::env::var("VELRA_LIFECYCLE_STEPS")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(16);
-        for seed in seeds {
-            let env = Env::new();
-            env.write_file("src/a.rs", "v1\n");
-            let sessions = ["session-a", "session-b"];
-            for s in sessions {
-                work(&env, s);
-            }
-            let mut rng = Xorshift(seed | 1);
-            let mut emitted: HashMap<String, i64> = HashMap::new();
-            let mut kills: HashMap<String, i64> = HashMap::new();
-            let mut trace = Vec::new();
-            for n in 0..steps {
-                let session = sessions[rng.below(2) as usize];
-                let op = OPS[rng.below(OPS.len() as u64) as usize];
-                trace.push(format!("{session}:{op:?}"));
-                let before = checkpoints(&env);
-                let (sub, p) = payload(&env, session, op, n);
-                let kill = matches!(op, Op::KillStart | Op::KillPrompt);
-                let (stdout, killed) = run(&env, sub, &p, kill);
-                let ctx = || format!("seed {seed:#x}, steps {}", trace.join(" -> "));
-
-                if let Some(capsule) = delivered(&stdout) {
-                    // Which checkpoint it is: the capsule is the stored one.
-                    let hit: Vec<(&String, &Checkpoint)> = before
-                        .iter()
-                        .filter(|(_, (_, c, _))| *c == capsule)
-                        .collect();
-                    // A continuation delivers only checkpoints that already
-                    // existed; SessionStart has no other source here.
-                    assert_eq!(hit.len(), 1, "unknown capsule written: {}", ctx());
-                    let (id, (owner, _, state)) = hit[0];
-                    assert_eq!(owner, session, "another session's capsule: {}", ctx());
-                    assert!(
-                        matches!(state.as_deref(), Some("PENDING" | "ATTACHED")),
-                        "a {state:?} continuation was written: {}",
-                        ctx()
-                    );
-                    *emitted.entry(id.clone()).or_default() += 1;
-                    if killed {
-                        *kills.entry(id.clone()).or_default() += 1;
-                    }
-                }
-
-                let live = scalar(
-                    &env,
-                    "SELECT COALESCE(MAX(n), 0) FROM (SELECT COUNT(*) AS n FROM continuations \
-                     WHERE state IN ('PENDING','ATTACHED') GROUP BY session_id)",
-                );
-                assert!(live <= 1, "{live} live continuations: {}", ctx());
-                let attach = scalar(
-                    &env,
-                    "SELECT COALESCE(MAX(attach_count), 0) FROM continuations",
-                );
-                assert!(attach <= MAX_ATTACH, "attach_count {attach}: {}", ctx());
-                let bad = scalar(
-                    &env,
-                    "SELECT COUNT(*) FROM continuations c WHERE c.state = 'CONFIRMED' AND NOT EXISTS \
-                     (SELECT 1 FROM injections i WHERE i.checkpoint_id = c.checkpoint_id)",
-                );
-                assert_eq!(bad, 0, "confirmed without an injection: {}", ctx());
-                let orphans = scalar(
-                    &env,
-                    "SELECT (SELECT COUNT(*) FROM injections i WHERE NOT EXISTS \
-                       (SELECT 1 FROM continuations c WHERE c.checkpoint_id = i.checkpoint_id)) + \
-                     (SELECT COUNT(*) FROM continuations c WHERE NOT EXISTS \
-                       (SELECT 1 FROM checkpoints k WHERE k.checkpoint_id = c.checkpoint_id \
-                        AND k.session_id = c.session_id))",
-                );
-                assert_eq!(orphans, 0, "orphan rows: {}", ctx());
-                for (id, n) in &emitted {
-                    let injected = scalar(
-                        &env,
-                        &format!("SELECT COUNT(*) FROM injections WHERE checkpoint_id = '{id}'"),
-                    );
-                    let k = kills.get(id).copied().unwrap_or(0);
-                    assert!(
-                        *n <= injected + k,
-                        "{id} written {n} times, {injected} injections, {k} kills: {}",
-                        ctx()
-                    );
-                }
-            }
-            eprintln!(
-                "seed {seed:#x}: {} steps, {} capsules written, {} killed mid-commit",
-                steps,
-                emitted.values().sum::<i64>(),
-                kills.values().sum::<i64>()
-            );
-        }
-    }
-}
-
 // ------------------------------------------------- spool and storage stress
 
 /// Writers spooling while several ingesters race to drain the spool: every
@@ -2183,8 +1757,7 @@ mod redaction_props {
 /// and nothing logged (D145). Here the open is stalled past a short
 /// deadline, deterministically.
 ///
-/// Invariants: the event reaches the spool, and from it the ledger; a
-/// PreCompact still becomes a checkpoint.
+/// Invariants: the event reaches the spool, and from it the ledger.
 #[cfg(feature = "fault-injection")]
 #[test]
 fn a_deadline_while_the_database_opens_still_records_the_event() {
@@ -2196,7 +1769,6 @@ fn a_deadline_while_the_database_opens_still_records_the_event() {
         ("VELRA_TEST_STALL_OPEN_DB_MS", "3000"),
     ];
 
-    // A prompt first, so the session has something worth a checkpoint.
     let mut p = env.base_payload("UserPromptSubmit");
     p["prompt"] = serde_json::json!("fix the retry test; do not modify the tests");
     env.hook("user-prompt-submit", &p).assert_contract();
@@ -2217,32 +1789,21 @@ fn a_deadline_while_the_database_opens_still_records_the_event() {
     stop["stop_hook_active"] = serde_json::json!(false);
     env.hook_with_env("stop", &stop, &stall).assert_contract();
 
-    let mut pre = env.base_payload("PreCompact");
-    pre["trigger"] = serde_json::json!("auto");
-    env.hook_with_env("pre-compact", &pre, &stall)
-        .assert_contract();
-
     assert!(
-        velra_core::spool::backlog(&env.spool_dir()) >= 3,
+        velra_core::spool::backlog(&env.spool_dir()) >= 2,
         "spooled on the way out"
     );
-    let rows = env.drain_and_load_events(4);
+    let rows = env.drain_and_load_events(3);
     let kinds: Vec<(String, Option<String>)> = rows
         .iter()
         .map(|r| (r.hook_event.clone(), r.tool_name.clone()))
         .collect();
-    for want in ["PostToolUse", "Stop", "PreCompact", "checkpoint_request"] {
+    for want in ["PostToolUse", "Stop"] {
         assert!(
             kinds.iter().any(|(h, _)| h == want),
             "{want} missing from {kinds:?}"
         );
     }
-    let db = env.open_db();
-    let checkpoints: i64 = db
-        .conn
-        .query_row("SELECT COUNT(*) FROM checkpoints", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(checkpoints, 1, "the spooled request became the checkpoint");
     let errors = std::fs::read_to_string(env.home.join("logs/errors.log")).unwrap_or_default();
     assert!(!errors.contains("with no event armed"), "{errors}");
 }

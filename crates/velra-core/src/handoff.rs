@@ -8,11 +8,12 @@
 //! reopens the old conversation.
 
 use crate::changes::{self, Changes};
+use crate::constraint::is_rejection_cue;
 use crate::evidence::{self, Check};
-use crate::model::{hook_event as he, Outcome, Trigger};
-use crate::snapshot::{self, SnapshotMeta};
+use crate::model::{hook_event as he, Outcome};
+use crate::snapshot;
 use crate::text::{collapse_whitespace, estimate_tokens, truncate_chars};
-use crate::{paths, reducer, render, todo};
+use crate::{paths, reducer, sessions, todo};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -60,7 +61,26 @@ pub struct FileRef {
     /// Line ranges the work was in, as the file is now.
     pub ranges: Vec<(usize, usize)>,
     pub lines: usize,
-    pub why: String,
+    pub edits: u32,
+    pub reads: u32,
+    /// Named by a check that still fails.
+    pub in_failure: bool,
+}
+
+impl FileRef {
+    fn why(&self) -> String {
+        let mut why = Vec::new();
+        if self.edits > 0 {
+            why.push(format!("edited {}x", self.edits));
+        }
+        if self.in_failure {
+            why.push("named by a check that still fails".to_string());
+        }
+        if self.edits == 0 && self.reads > 0 {
+            why.push(format!("read {}x", self.reads));
+        }
+        why.join(", ")
+    }
 }
 
 /// Everything handed over. See the module documentation.
@@ -210,6 +230,9 @@ pub fn load_seen(
             [],
             |r| r.get(0),
         )?;
+        // Known only from a failure that has been cleared since.
+        h.files
+            .retain(|f| f.edits > 0 || f.reads > 0 || f.in_failure);
         h.checks.sort_by_key(|c| std::cmp::Reverse(c.ts_ms));
     }
     Ok(out)
@@ -233,14 +256,20 @@ fn merge(mut newer: Handoff, older: Handoff) -> Handoff {
     }
     // The older session's rules were stated first.
     let mut rules = older.rules;
-    add(&mut rules, std::mem::take(&mut newer.rules));
+    add_rules(&mut rules, std::mem::take(&mut newer.rules));
     newer.rules = rules;
-    add(&mut newer.rejections, older.rejections);
+    add_rules(&mut newer.rejections, older.rejections);
     for c in older.checks {
-        if !newer.checks.iter().any(|n| n.signature == c.signature) {
+        let again = newer.checks.iter().any(|n| n.signature == c.signature);
+        if !again && !evidence::cleared_by(&c, &newer.checks) {
             newer.checks.push(c);
         }
     }
+    // Where an older failure pointed, unless it still stands.
+    let still_fails = newer
+        .checks
+        .iter()
+        .any(|c| c.outcome == Outcome::Fail && c.generation > 0);
     for f in older.fixed {
         if !newer.fixed.iter().any(|n| n.0 == f.0) {
             newer.fixed.push(f);
@@ -254,8 +283,9 @@ fn merge(mut newer: Handoff, older: Handoff) -> Handoff {
         newer.open = older.open;
     }
     add(&mut newer.tried, older.tried);
-    for f in older.files {
+    for mut f in older.files {
         if !newer.files.iter().any(|n| n.path == f.path) {
+            f.in_failure &= still_fails;
             newer.files.push(f);
         }
     }
@@ -278,22 +308,13 @@ fn load_one(
     let Some(epoch) = epoch_with_state(conn, session_id)? else {
         return Ok(None);
     };
-    let meta = SnapshotMeta {
-        checkpoint_id: "pickup".to_string(),
-        created_ms: now_ms,
-        trigger: Trigger::Cli,
-        partial: false,
-        preview: true,
-        restore: true,
-        tz_offset_secs: tz,
-    };
-    let s = snapshot::build_epoch(conn, session_id, epoch, &meta)?;
+    let s = snapshot::build(conn, session_id, epoch, now_ms)?;
     let root = root(conn, session_id)?;
     let (started_ms, last_event_ms): (i64, i64) = conn
         .prepare_cached("SELECT started_ms, last_event_ms FROM sessions WHERE session_id = ?1")?
         .query_row([session_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
 
-    let said = |v: &render::IntentView| Said {
+    let said = |v: &snapshot::IntentView| Said {
         text: v.text.clone(),
         ts_ms: v.ts_ms,
     };
@@ -415,7 +436,30 @@ fn load_one(
     }))
 }
 
-/// The user's live rules and ruled-out approaches, oldest first.
+/// Letters and digits only, lower-cased, so that a rule said twice is one:
+/// "Do not modify the tests." and "do NOT modify the tests!".
+fn rule_key(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Adds what `to` does not say yet, in other case or punctuation or not.
+fn add_rules(to: &mut Vec<String>, from: Vec<String>) {
+    for text in from {
+        let key = rule_key(&text);
+        if !to.iter().any(|t| rule_key(t) == key) {
+            to.push(text);
+        }
+    }
+}
+
+/// The user's live rules and ruled-out approaches. Prohibitions and labelled
+/// rules come first, because a list that is too long is cut at its end and "do
+/// not modify the tests" is the rule a session breaks without noticing.
+/// Otherwise in the order they were stated.
 fn rules(
     conn: &Connection,
     session_id: &str,
@@ -424,25 +468,21 @@ fn rules(
     let rows: Vec<(String, String)> = conn
         .prepare_cached(
             "SELECT text, cue FROM constraints WHERE session_id = ?1 AND epoch = ?2 \
-             AND superseded_ms IS NULL ORDER BY id",
+             AND superseded_ms IS NULL ORDER BY kind = 'requirement', id",
         )?
         .query_map(params![session_id, epoch], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let (mut rules, mut rejected) = (Vec::new(), Vec::new());
-    for (text, cue) in rows {
-        let to = if crate::constraint::is_rejection_cue(&cue) {
-            &mut rejected
-        } else {
-            &mut rules
-        };
-        if !to.contains(&text) {
-            to.push(text);
-        }
-    }
-    Ok((rules, rejected))
+    let (rejected, rules): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|(_, cue)| is_rejection_cue(cue));
+    let texts = |rows: Vec<(String, String)>| {
+        let mut out = Vec::new();
+        add_rules(&mut out, rows.into_iter().map(|r| r.0).collect());
+        out
+    };
+    Ok((texts(rules), texts(rejected)))
 }
 
-fn tried_line(d: &render::DeadEndView, now_ms: i64, tz: i32) -> String {
+fn tried_line(d: &snapshot::DeadEndView, now_ms: i64, tz: i32) -> String {
     let what = match (&d.minus, &d.plus) {
         (Some(m), Some(p)) => format!("changed `{m}` to `{p}`"),
         (None, Some(p)) => format!("added `{p}`"),
@@ -495,27 +535,22 @@ fn files_first(
     session_id: &str,
     epoch: i64,
     root: &Path,
-    s: &render::Snapshot,
+    s: &snapshot::Snapshot,
 ) -> rusqlite::Result<Vec<FileRef>> {
     /// Largest file whose lines are looked up.
     const READ_MAX: u64 = 2 * 1024 * 1024;
-    let mut mentions: Vec<(String, usize)> = Vec::new();
-    if let Some(f) = &s.failure {
-        let json: Option<String> = conn
-            .prepare_cached("SELECT mentioned_paths FROM commands WHERE id = ?1")?
-            .query_row([f.id], |r| r.get(0))
-            .optional()?
-            .flatten();
-        let list: Vec<crate::event::PathMention> = json
-            .and_then(|j| serde_json::from_str(&j).ok())
-            .unwrap_or_default();
-        mentions.extend(
-            list.into_iter()
-                .filter_map(|m| Some((m.path, m.line? as usize))),
-        );
-    }
+    let mentions: Vec<(&str, usize)> = s
+        .failure
+        .iter()
+        .flat_map(|f| &f.mentions)
+        .filter_map(|m| Some((m.path.as_str(), m.line? as usize)))
+        .collect();
+    // One read is what looking around leaves behind. It says something only
+    // when there is nothing better to say.
+    let telling = |w: &snapshot::WorkingFileView| w.edits > 0 || w.in_failure || w.reads > 1;
+    let any = s.working_files.iter().any(telling);
     let mut out = Vec::new();
-    for w in &s.working_files {
+    for w in s.working_files.iter().filter(|w| !any || telling(w)) {
         if snapshot::is_outside_workspace(&w.path)
             || snapshot::is_incidental(&w.path)
             || paths::is_sensitive(&w.path)
@@ -562,21 +597,13 @@ fn files_first(
                 .filter(|(p, l)| *p == w.path && *l >= 1 && *l <= lines.len())
                 .map(|(_, l)| (*l, *l)),
         );
-        let mut why = Vec::new();
-        if w.edits > 0 {
-            why.push(format!("edited {}x", w.edits));
-        }
-        if w.in_failure {
-            why.push("named by a failing check".to_string());
-        }
-        if w.edits == 0 && w.reads > 0 {
-            why.push(format!("read {}x", w.reads));
-        }
         out.push(FileRef {
             path: w.path.clone(),
             ranges: joined(ranges, lines.len()),
             lines: lines.len(),
-            why: why.join(", "),
+            edits: w.edits,
+            reads: w.reads,
+            in_failure: w.in_failure,
         });
     }
     Ok(out)
@@ -849,7 +876,7 @@ impl Handoff {
                         [] => format!(" ({} lines", f.lines),
                         r => format!(":{} (of {} lines", r.join(","), f.lines),
                     };
-                    format!("{}{of}; {})", quote(&f.path, 200), f.why)
+                    format!("{}{of}; {})", quote(&f.path, 200), f.why())
                 }),
                 lim.files,
                 &mut l,
@@ -888,7 +915,7 @@ impl Handoff {
     /// The block a new session receives: at most [`BUDGET_TOKENS`] and
     /// [`MAX_CHARS`].
     pub fn for_model(&self) -> String {
-        let id = render::source_label(&self.session_id);
+        let id = source_label(&self.session_id);
         let head = format!(
             "<VELRA_PICKUP v=\"1\" session=\"{id}\">\n\
              A record of earlier work in this project, kept by Velra from that session's prompts, tool \
@@ -960,7 +987,7 @@ impl Handoff {
         }
         out.push_str(&format!(
             "\n---\nSession {} \u{b7} updated {}{} \u{b7} continue it with `/pickup` in a new session\n",
-            render::source_label(&self.session_id),
+            source_label(&self.session_id),
             crate::time::rfc3339_utc(self.created_ms + i64::from(self.tz) * 1000)[..16].replace('T', " "),
             if self.unread > 0 { " (some events not read yet)" } else { "" },
         ));
@@ -986,6 +1013,24 @@ pub fn title(goal: &str) -> String {
     truncate_chars(goal[..end].trim_start_matches('#').trim(), 70).into_owned()
 }
 
+/// How a session is named: the first 8 characters, which `velra pickup`
+/// accepts, restricted to characters that cannot close the attribute or the
+/// tag, or break out of the command it is quoted in.
+pub fn source_label(session_id: &str) -> String {
+    session_id
+        .chars()
+        .take(8)
+        .enumerate()
+        .map(|(i, c)| {
+            if c.is_ascii_alphanumeric() || c == '_' || (c == '-' && i > 0) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// One row of the session list `/pickup` shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -1006,8 +1051,8 @@ pub fn entries(
     deadline: Option<Instant>,
 ) -> rusqlite::Result<Vec<Entry>> {
     let mut picked: Vec<String> = Vec::new();
-    let mut chosen: Vec<(crate::restore::LedgerSession, i64)> = Vec::new();
-    for s in crate::restore::sessions_for_workspace(conn, project_id)? {
+    let mut chosen: Vec<(sessions::LedgerSession, i64)> = Vec::new();
+    for s in sessions::sessions_for_workspace(conn, project_id)? {
         if Some(s.session_id.as_str()) == current || picked.contains(&s.session_id) {
             continue;
         }
@@ -1041,7 +1086,7 @@ pub fn entries(
             title: goal
                 .map(|g| title(&snapshot::user_text(&g)))
                 .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| render::source_label(&s.session_id)),
+                .unwrap_or_else(|| source_label(&s.session_id)),
             brief: evidence::brief(&checks),
             session_id: s.session_id,
             last_event_ms: s.last_event_ms,
