@@ -109,13 +109,13 @@ or kill a hook at a chosen point. A release binary ignores them. Tests of the
 alone. If it fails again, or an event is missing, treat it as a bug: that is how
 D174 was found.
 
-Seen to fail on Windows under load, and not reproduced since. Keep the full log
-if one appears:
+Seen to fail in CI, and not reproduced since. Keep the full log if one appears:
 
 | Test, in `adversarial` | What was seen |
 |---|---|
-| `hook_processes_meeting_a_corrupt_database_lose_nothing` | `BrokenPipe` writing a child's input |
-| `a_hanging_shim_neither_holds_handtrues_output_nor_outlives_it` | a grandchild outlived the command |
+| `hook_processes_meeting_a_corrupt_database_lose_nothing` | Windows: `BrokenPipe` writing a child's input |
+| `a_hanging_shim_neither_holds_handtrues_output_nor_outlives_it` | Windows: a grandchild outlived the command |
+| `concurrent_opens_of_a_corrupt_database_rotate_it_once_and_lose_nothing` | macOS, 2026-12-27: in 1 of 20 rounds, 1 of 6 events reported as stored was missing. Eight threads in one process; hooks are separate processes. Not explained yet. 1,200 rounds on Linux: none |
 
 ## Release build and version metadata
 
