@@ -89,18 +89,46 @@ fn arm_pending(dir: PathBuf, ev: &NewEvent) {
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = vec![(dir, ev.clone())];
 }
 
+/// A write to the spool that takes longer than the deadline leaves.
+fn stall_spool_write() {
+    #[cfg(feature = "fault-injection")]
+    if let Some(ms) = std::env::var("VELRA_TEST_STALL_SPOOL_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
 fn disarm_pending() {
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// Writes any armed events to the spool, returning whether there were any.
 /// Duplicates are harmless: ingestion deduplicates on `dedupe_key`.
+///
+/// The lock is held until the files are whole. The watchdog and the end of the
+/// hook both come here and both end the process, so one that found the list
+/// already taken would cut off the other's write.
 fn flush_pending() -> bool {
-    let taken = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
-    for (dir, ev) in &taken {
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    let any = !pending.is_empty();
+    for (dir, ev) in pending.iter() {
         let _ = spool::write(dir, ev);
     }
-    !taken.is_empty()
+    pending.clear();
+    any
+}
+
+/// Writes `ev` to the spool in place of what is armed. What is armed is let go
+/// of only once the file is whole, and the watchdog waits for that: it used to
+/// be let go of first, and a deadline during the write lost the event (D174).
+fn spool_armed(dir: &Path, ev: &NewEvent) -> std::io::Result<()> {
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    stall_spool_write();
+    spool::write(dir, ev)?;
+    pending.clear();
+    Ok(())
 }
 
 /// How far a hook has got, for the watchdog's report when it leaves with
@@ -601,8 +629,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn spool(&self, ev: &NewEvent) {
-        disarm_pending();
-        if let Err(e) = spool::write(&home::spool_dir(self.home), ev) {
+        if let Err(e) = spool_armed(&home::spool_dir(self.home), ev) {
             log::error(
                 Some(self.home),
                 &self.label,
