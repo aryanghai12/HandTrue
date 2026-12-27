@@ -56,7 +56,8 @@ check covers. A pass is also marked when tests were skipped, or when fewer ran
 than last time.
 
 "Changed" is read from the files themselves, so edits made through the shell
-or by you count too. Files Git ignores do not.
+or by you count too. A file written again with the same content, as switching
+a branch and back does, has not changed. Files Git ignores do not count.
 
 ## The line after each turn
 
@@ -137,4 +138,4 @@ runs.
 
 ---
 
-[← README](../README.md) · [Restore](RESTORE.md) · [CLI](CLI.md) · [Guarantees](GUARANTEES.md)
+[← README](../README.md) · [CLI](CLI.md) · [Guarantees](GUARANTEES.md)

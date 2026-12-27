@@ -514,5 +514,8 @@ fn follow_up_prompts_do_not_replace_the_root_objective() {
 
     let text = log.text();
     assert!(text.contains("fix the flaky logout test in the auth module"));
-    assert!(text.contains("Last request: why did that fail?"), "{text}");
+    assert!(
+        text.contains("[WHAT THE USER SAID SINCE]\n- why did that fail?"),
+        "{text}"
+    );
 }

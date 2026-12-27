@@ -12,8 +12,8 @@ use crate::constraint::is_rejection_cue;
 use crate::evidence::{self, Check};
 use crate::model::{hook_event as he, Outcome};
 use crate::snapshot;
-use crate::text::{collapse_whitespace, estimate_tokens, truncate_chars};
-use crate::{paths, reducer, sessions, todo};
+use crate::text::{collapse_whitespace, estimate_tokens, names_identifier, truncate_chars};
+use crate::{paths, reducer, sessions, shell, todo};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -65,6 +65,8 @@ pub struct FileRef {
     pub reads: u32,
     /// Named by a check that still fails.
     pub in_failure: bool,
+    /// Changed by a command, not an edit tool.
+    pub through_shell: bool,
 }
 
 impl FileRef {
@@ -72,6 +74,9 @@ impl FileRef {
         let mut why = Vec::new();
         if self.edits > 0 {
             why.push(format!("edited {}x", self.edits));
+        }
+        if self.through_shell {
+            why.push("changed through the shell".to_string());
         }
         if self.in_failure {
             why.push("named by a check that still fails".to_string());
@@ -92,7 +97,8 @@ pub struct Handoff {
     pub goal: Option<Said>,
     /// The goals of the sessions that picked this work up since, oldest first.
     pub then: Vec<Said>,
-    pub latest: Option<Said>,
+    /// What the user said after the goal, oldest first.
+    pub asked: Vec<Said>,
     pub rules: Vec<String>,
     pub rejections: Vec<String>,
     pub checks: Vec<Check>,
@@ -102,6 +108,8 @@ pub struct Handoff {
     pub open: Vec<String>,
     /// What the agent's last message said comes next.
     pub agent_next: Option<String>,
+    /// The agent's last message that says something.
+    pub agent_said: Option<String>,
     /// The agent's last message says the work is finished.
     pub claims_done: bool,
     pub tried: Vec<String>,
@@ -232,7 +240,7 @@ pub fn load_seen(
         )?;
         // Known only from a failure that has been cleared since.
         h.files
-            .retain(|f| f.edits > 0 || f.reads > 0 || f.in_failure);
+            .retain(|f| f.edits > 0 || f.reads > 0 || f.in_failure || f.through_shell);
         h.checks.sort_by_key(|c| std::cmp::Reverse(c.ts_ms));
     }
     Ok(out)
@@ -253,6 +261,12 @@ fn merge(mut newer: Handoff, older: Handoff) -> Handoff {
         }
         newer.then.splice(0..0, older.then);
         newer.goal = Some(goal);
+    }
+    let mut asked = older.asked;
+    asked.append(&mut newer.asked);
+    newer.asked = asked;
+    if newer.agent_said.is_none() {
+        newer.agent_said = older.agent_said;
     }
     // The older session's rules were stated first.
     let mut rules = older.rules;
@@ -321,6 +335,7 @@ fn load_one(
     let latest = s.latest.as_ref().map(said);
     let goal = s.root.as_ref().map(said).or_else(|| latest.clone());
     let latest = latest.filter(|l| goal.as_ref().is_none_or(|g| g.text != l.text));
+    let asked = asked(conn, session_id, epoch, goal.as_ref())?;
 
     let (rules, rejections) = rules(conn, session_id, epoch)?;
     let checks = evidence::checks(conn, session_id, epoch, root.as_deref(), seen)?;
@@ -368,7 +383,13 @@ fn load_one(
         open = list.plan;
         OpenSource::Plan
     } else if let Some(request) = latest.as_ref().or(goal.as_ref()) {
-        open = vec![request.text.clone()];
+        // "Stop here for today" says nothing about the work. The last thing
+        // said that names code does.
+        let names_code = |s: &&Said| names_identifier(&s.text) && s.text != request.text;
+        if !names_identifier(&request.text) {
+            open.extend(asked.iter().rev().find(names_code).map(|s| s.text.clone()));
+        }
+        open.push(request.text.clone());
         OpenSource::LastRequest
     } else if !message.is_empty() {
         open = vec![message.clone()];
@@ -377,24 +398,44 @@ fn load_one(
         OpenSource::Nothing
     };
 
-    let tried = s
+    let mut tried: Vec<String> = s
         .dead_ends
         .iter()
         .map(|d| tried_line(d, now_ms, tz))
         .collect();
-    let files = match &root {
-        Some(root) => files_first(conn, session_id, epoch, root, &s)?,
-        None => Vec::new(),
-    };
+    let undone = evidence::undone_through_the_shell(conn, session_id, epoch)?;
+    tried.extend(undone.iter().map(|u| undone_line(u, now_ms, tz)));
     let edited: Vec<String> = conn
         .prepare_cached("SELECT DISTINCT path FROM edits WHERE session_id = ?1 AND epoch = ?2")?
         .query_map(params![session_id, epoch], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let other_changes: Vec<String> = seen
-        .files
+    let mut other_changes: Vec<String> = Vec::new();
+    for f in &seen.files {
+        let during = f.ms >= started_ms && f.ms <= last_event_ms;
+        let same = |root: &PathBuf| {
+            evidence::holds_what_it_held(conn, session_id, root, &f.path, started_ms)
+        };
+        if during
+            && !edited.contains(&f.path)
+            && !root.as_ref().map(same).transpose()?.unwrap_or(false)
+        {
+            other_changes.push(f.path.clone());
+        }
+    }
+    let through_shell: Vec<&str> = other_changes
         .iter()
-        .filter(|f| f.ms >= started_ms && f.ms <= last_event_ms && !edited.contains(&f.path))
-        .map(|f| f.path.clone())
+        .chain(undone.iter().map(|u| &u.path))
+        .map(String::as_str)
+        .collect();
+    let files = match &root {
+        Some(root) => files_first(conn, session_id, epoch, root, &s, &through_shell)?,
+        None => Vec::new(),
+    };
+    let shell_changed = !other_changes.is_empty();
+    let other_changes: Vec<String> = other_changes
+        .iter()
+        .filter(|p| !files.iter().any(|f| &f.path == *p))
+        .cloned()
         .collect();
     // A file changed during a session that ran no command is the user's own.
     let ran: bool = conn
@@ -402,14 +443,14 @@ fn load_one(
             "SELECT EXISTS (SELECT 1 FROM commands WHERE session_id = ?1 AND epoch = ?2)",
         )?
         .query_row(params![session_id, epoch], |r| r.get(0))?;
-    let worked = !edited.is_empty() || !checks.is_empty() || (ran && !other_changes.is_empty());
+    let worked = !edited.is_empty() || !checks.is_empty() || (ran && shell_changed);
     Ok(Some(Handoff {
         session_id: session_id.to_string(),
         created_ms: now_ms,
         tz,
         goal,
         then: Vec::new(),
-        latest,
+        asked,
         rules,
         rejections,
         claims_done: evidence::claims_done(&message),
@@ -418,6 +459,7 @@ fn load_one(
         open_source: Some(open_source),
         open,
         agent_next,
+        agent_said: last_words(conn, session_id)?,
         tried,
         files,
         other_changes,
@@ -434,6 +476,64 @@ fn load_one(
         worked,
         unread: 0,
     }))
+}
+
+/// What the user said in an epoch after the goal, oldest first.
+fn asked(
+    conn: &Connection,
+    session_id: &str,
+    epoch: i64,
+    goal: Option<&Said>,
+) -> rusqlite::Result<Vec<Said>> {
+    let rows: Vec<Said> = conn
+        .prepare_cached(
+            "SELECT text, created_ms FROM intents WHERE session_id = ?1 AND epoch = ?2 ORDER BY id",
+        )?
+        .query_map(params![session_id, epoch], |r| {
+            Ok(Said {
+                text: snapshot::user_text(&r.get::<_, String>(0)?),
+                ts_ms: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out: Vec<Said> = Vec::new();
+    for s in rows {
+        let said = out.last().or(goal).is_some_and(|l| l.text == s.text);
+        if !s.text.is_empty() && !said && goal.is_none_or(|g| g.text != s.text) {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+/// The agent's last message long enough to say something, of its last three.
+fn last_words(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<String>> {
+    const SAYS_SOMETHING: usize = 80;
+    let payloads: Vec<String> = conn
+        .prepare_cached(
+            "SELECT payload FROM events WHERE session_id = ?1 AND hook_event = ?2 \
+             ORDER BY ts_ms DESC, id DESC LIMIT 3",
+        )?
+        .query_map([session_id, he::STOP], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(payloads
+        .iter()
+        .filter_map(|p| crate::event::Payload::from_json(p).agent_message)
+        .find(|m| m.chars().count() >= SAYS_SOMETHING))
+}
+
+fn undone_line(u: &evidence::Undone, now_ms: i64, tz: i32) -> String {
+    let cut = |c: &str| truncate_chars(shell::display_command(c), 100).into_owned();
+    let back = match &u.back_by {
+        Some(c) if *c != u.by => format!("put back by `{}`", cut(c)),
+        _ => "put back".to_string(),
+    };
+    format!(
+        "{}: changed by `{}`, {back} {}",
+        u.path,
+        cut(&u.by),
+        evidence::when(u.back_ms, now_ms, tz)
+    )
 }
 
 /// Letters and digits only, lower-cased, so that a rule said twice is one:
@@ -536,7 +636,10 @@ fn files_first(
     epoch: i64,
     root: &Path,
     s: &snapshot::Snapshot,
+    through_shell: &[&str],
 ) -> rusqlite::Result<Vec<FileRef>> {
+    /// Files added because a command changed them.
+    const SHELL_MAX: usize = 5;
     /// Largest file whose lines are looked up.
     const READ_MAX: u64 = 2 * 1024 * 1024;
     let mentions: Vec<(&str, usize)> = s
@@ -547,10 +650,29 @@ fn files_first(
         .collect();
     // One read is what looking around leaves behind. It says something only
     // when there is nothing better to say.
-    let telling = |w: &snapshot::WorkingFileView| w.edits > 0 || w.in_failure || w.reads > 1;
+    let shell = |p: &str| through_shell.contains(&p);
+    let telling = |w: &snapshot::WorkingFileView| {
+        w.edits > 0 || w.in_failure || w.reads > 1 || shell(&w.path)
+    };
     let any = s.working_files.iter().any(telling);
+    let unlisted: Vec<snapshot::WorkingFileView> = through_shell
+        .iter()
+        .filter(|p| !changes::is_doc(p) && !s.working_files.iter().any(|w| w.path == **p))
+        .take(SHELL_MAX)
+        .map(|p| snapshot::WorkingFileView {
+            path: p.to_string(),
+            edits: 0,
+            reads: 0,
+            in_failure: false,
+        })
+        .collect();
     let mut out = Vec::new();
-    for w in s.working_files.iter().filter(|w| !any || telling(w)) {
+    for w in s
+        .working_files
+        .iter()
+        .filter(|w| !any || telling(w))
+        .chain(&unlisted)
+    {
         if snapshot::is_outside_workspace(&w.path)
             || snapshot::is_incidental(&w.path)
             || paths::is_sensitive(&w.path)
@@ -604,6 +726,7 @@ fn files_first(
             edits: w.edits,
             reads: w.reads,
             in_failure: w.in_failure,
+            through_shell: shell(&w.path),
         });
     }
     Ok(out)
@@ -637,6 +760,11 @@ fn joined(mut ranges: Vec<(usize, usize)>, lines: usize) -> Vec<(usize, usize)> 
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     goal: usize,
+    /// How many of the user's messages, and how much of each.
+    asked: usize,
+    said: usize,
+    /// Of the agent's last message.
+    words: usize,
     item: usize,
     rules: usize,
     checks: usize,
@@ -648,6 +776,9 @@ struct Limits {
 
 const FULL: Limits = Limits {
     goal: 1_200,
+    asked: 24,
+    said: 240,
+    words: 700,
     item: 260,
     rules: 14,
     checks: 8,
@@ -670,6 +801,9 @@ const LADDER: &[Limits] = &[
     Limits {
         others: 3,
         files: 8,
+        words: 500,
+        asked: 18,
+        said: 200,
         ..FULL
     },
     Limits {
@@ -678,6 +812,9 @@ const LADDER: &[Limits] = &[
         tried: 4,
         checks: 6,
         item: 220,
+        words: 400,
+        asked: 14,
+        said: 180,
         ..FULL
     },
     Limits {
@@ -688,6 +825,9 @@ const LADDER: &[Limits] = &[
         item: 180,
         goal: 900,
         open: 10,
+        words: 300,
+        asked: 10,
+        said: 160,
         ..FULL
     },
     Limits {
@@ -699,6 +839,9 @@ const LADDER: &[Limits] = &[
         goal: 600,
         open: 8,
         rules: 12,
+        words: 200,
+        asked: 7,
+        said: 140,
     },
     Limits {
         others: 0,
@@ -709,6 +852,9 @@ const LADDER: &[Limits] = &[
         goal: 400,
         open: 5,
         rules: 10,
+        words: 0,
+        asked: 4,
+        said: 120,
     },
 ];
 
@@ -753,14 +899,28 @@ impl Handoff {
                 at(t.ts_ms)
             ));
         }
-        if let Some(l) = &self.latest {
-            goal.push(format!(
-                "Last request: {}  ({user}, {})",
-                quote(&l.text, lim.goal / 2),
-                at(l.ts_ms)
+        out.push(("Goal", goal));
+
+        if !self.asked.is_empty() {
+            // The first set the scope and the last say where the work is; what
+            // does not fit is taken from between them.
+            let first = if self.asked.len() > lim.asked { 2 } else { 0 };
+            let skip = self.asked.len() - lim.asked.min(self.asked.len());
+            let line = |s: &Said| format!("- {}  ({})", quote(&s.text, lim.said), at(s.ts_ms));
+            let mut l: Vec<String> = self.asked[..first].iter().map(line).collect();
+            if skip > 0 {
+                l.push(format!("- (+{skip} more)"));
+            }
+            l.extend(self.asked[first + skip..].iter().map(line));
+            out.push((
+                if you {
+                    "What you said since"
+                } else {
+                    "What the user said since"
+                },
+                l,
             ));
         }
-        out.push(("Goal", goal));
 
         if !self.rules.is_empty() {
             let mut l = Vec::new();
@@ -826,6 +986,12 @@ impl Handoff {
             open.push(format!(
                 "- \"{}\" (the agent's last message, not checked)",
                 quote(next, lim.item)
+            ));
+        }
+        if let Some(said) = self.agent_said.as_ref().filter(|_| lim.words > 0) {
+            open.push(format!(
+                "The agent's last words, not checked: \"{}\"",
+                quote(said, lim.words)
             ));
         }
         if !matches!(source, OpenSource::TaskList | OpenSource::Plan) {

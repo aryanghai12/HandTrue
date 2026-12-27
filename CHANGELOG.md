@@ -8,6 +8,13 @@ All notable changes to Velra are documented here. The format follows
 
 Run `velra enable` once after upgrading. Until then the parts below stay off.
 
+### Removed
+
+- **`velra restore`, `velra inspect`, and the capsule Velra wrote back after a
+  compaction.** `/pickup` replaces them. The `PreCompact` and `PostCompact`
+  hooks and `config.toml` go with them, and the database moves to schema v4,
+  which 0.1.2 cannot open. (D169)
+
 ### Added
 
 - **`/pickup`: continue earlier work with evidence.** A new session receives
@@ -40,6 +47,13 @@ Run `velra enable` once after upgrading. Until then the parts below stay off.
 
 ### Fixed
 
+- **A file written again with the same content no longer counts as changed.**
+  After a branch switch or a merge, every check used to read "changed since".
+  (D170)
+- Files are no longer listed as named by a failing check once it passes, and a
+  later session's full run clears an earlier session's failure. (D170)
+- The list of files to open first leaves out files that were only read once in
+  passing. Prohibitions come first among the rules. (D171)
 - **A test run is recorded as passed only when that was seen.** `pytest |
   tail`, `cargo test; echo done` and the like report the last command's
   status, and Velra stored such runs as passes, some of them real failures. A

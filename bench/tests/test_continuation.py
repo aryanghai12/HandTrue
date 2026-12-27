@@ -1,6 +1,5 @@
 """The Phase 2 benchmark, end to end with a stand-in for Claude Code."""
 
-import importlib.util
 import json
 import os
 import pathlib
@@ -10,17 +9,12 @@ import sys
 import pytest
 
 BENCH = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(BENCH))
+sys.path.insert(0, str(BENCH / "continuation"))
 
-from tokenburn import live_trial, safety, scenarios  # noqa: E402
+import run as bench  # noqa: E402
+import tasks  # noqa: E402
 
-# By path: `tokenburn/run.py` is a `run` too.
-_spec = importlib.util.spec_from_file_location(
-    "continuation_run", BENCH / "continuation" / "run.py")
-bench = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(bench)
-
-A = "A_cold_continuation"
+A = "retry"
 
 FAKE_CLAUDE = '''#!{python}
 import json, os, pathlib, subprocess, sys, time
@@ -33,22 +27,26 @@ sid = "s1" if resumed or mode != "hooks" else os.urandom(8).hex()
 say = lambda **e: print(json.dumps(dict(e, session_id=sid)), flush=True)
 def hooks(event, **payload):
     """What Claude Code does with the hooks in its settings."""
-    settings = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"], "settings.json")
+    settings = pathlib.Path(sys.argv[sys.argv.index("--settings") + 1])
     for group in json.loads(settings.read_text()).get("hooks", {{}}).get(event, []):
         for h in group["hooks"]:
             done = subprocess.run([h["command"], *h["args"]], text=True, capture_output=True,
                 input=json.dumps(dict(payload, hook_event_name=event, session_id=sid,
                     transcript_path=os.path.join(os.getcwd(), "none.jsonl"), cwd=os.getcwd())))
             say(type="system", subtype="hook_response", output=done.stdout, exit_code=done.returncode)
-if mode == "hooks":
+if os.environ.get("FAKE_LOOK"):
+    pathlib.Path(os.environ["FAKE_LOOK"], str(time.time_ns())).write_text(" ".join(os.listdir()))
+    if "--settings" in sys.argv:
+        os.makedirs(".velra", exist_ok=True)
+if mode == "hooks" and "--settings" in sys.argv:
     hooks("SessionStart", source="resume" if resumed else "startup")
 for n, line in enumerate(sys.stdin):
     text = json.loads(line)["message"]["content"][0]["text"]
     if mode == "hang" and "not finished" in text:
         time.sleep(60)
-    if mode == "hooks":
+    if mode == "hooks" and "--settings" in sys.argv:
         hooks("UserPromptSubmit", prompt=text)
-    work = resumed or text.startswith("/pickup") or "not finished" in text
+    work = resumed or text.startswith("/pickup") or "not finished" in text or text == {go!r}
     if text.startswith("/pickup") and mode not in ("no-handoff", "hooks"):
         say(type="system", subtype="hook_response", output="<VELRA_PICKUP v=1>")
     first = {{"input_tokens": 10, "cache_read_input_tokens": 200000 if resumed else 10000,
@@ -63,7 +61,7 @@ for n, line in enumerate(sys.stdin):
         pathlib.Path("src/payments/retry.py").write_text({fixed!r})
         say(type="assistant", message={{"id": f"m{{n}}b", "model": "claude-sonnet-5-6", "usage": then, "content": [
             {{"type": "tool_use", "name": "Edit", "input": {{"file_path": "src/payments/retry.py"}}}}]}})
-    if mode == "hooks":
+    if mode == "hooks" and "--settings" in sys.argv:
         hooks("Stop", stop_hook_active=False)
     total += 1.0 if resumed else 0.25
     say(type="result", subtype="success", is_error=False, total_cost_usd=total,
@@ -82,12 +80,13 @@ def go(tmp_path, monkeypatch):
     if os.name == "nt":
         pytest.skip("the stand-ins are scripts with a #! line")
     claude = script(tmp_path / "claude", FAKE_CLAUDE.format(
-        python=sys.executable, fixed=scenarios.RETRY_FIXED))
+        python=sys.executable, go=tasks.CONTINUE, fixed=tasks.RETRY_FIXED))
     velra = script(tmp_path / "velra", "#!/bin/sh\nexit 0\n")
 
     def run(name="r", velra=velra, timeout_s=60, **env):
         for k, v in env.items():
             monkeypatch.setenv(k, v)
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
         return bench.replicate(tmp_path / name, A, claude=claude, velra=velra,
                                model="m", context=2_000, budget=1.0,
                                timeout_s=timeout_s, seed=0)
@@ -100,7 +99,7 @@ def test_three_ways_to_finish_one_task(go, tmp_path):
     assert r["source_context_tokens"] == 11_010
     arms = r["arms"]
     assert all(a["finished"] and a["correct"] for a in arms.values()), arms
-    assert [arms[a]["nudges"] for a in bench.ARMS] == [0, 0, 0]
+    assert [arms[a]["nudges"] for a in bench.ARMS] == [0, 0, 0, 0]
     # Every turn of an arm is paid for, the compaction too.
     assert (arms["pickup"]["usd"], arms["reopen"]["usd"], arms["summary"]["usd"]) \
         == (0.25, 1.0, 2.0)
@@ -115,7 +114,7 @@ def test_three_ways_to_finish_one_task(go, tmp_path):
     text = bench.report([r] * 3, v)
     assert "| pickup | $0.25 |" in text and "not measured here" in text
     assert sorted(p.suffix for p in (tmp_path / "r").iterdir()) \
-        == [".json"] + [".jsonl"] * 4 + [".stderr"] * 4
+        == [".json"] + [".jsonl"] * 5 + [".stderr"] * 5
     json.loads((tmp_path / "r/replicate.json").read_text())
 
 
@@ -133,7 +132,7 @@ def test_an_arm_cut_off_in_a_turn_is_not_compared(go):
 
 
 def test_the_real_binary_hands_over_and_stays_out_of_the_other_arms(go, tmp_path):
-    velra = live_trial.velra_binary(None)
+    velra = BENCH.parent / "target" / "release" / "velra"
     if not velra.is_file():
         pytest.skip("cargo build --release")
     r = go(velra=velra, FAKE_MODE="hooks")
@@ -141,20 +140,35 @@ def test_the_real_binary_hands_over_and_stays_out_of_the_other_arms(go, tmp_path
     said = {arm: [e["output"] for e in map(json.loads, (tmp_path / "r" / f"{arm}.jsonl")
                                          .read_text().splitlines())
                   if e.get("subtype") == "hook_response"] for arm in bench.ARMS}
-    goal = scenarios.get(A).turns[0].strip().splitlines()[0][:40]
+    goal = tasks.TASKS[A].turns[0].strip().splitlines()[0][:40]
     assert goal in "".join(said["pickup"]), said["pickup"]
-    for arm in ("reopen", "summary"):
-        assert said[arm] and not "".join(said[arm]).strip(), said[arm]
+    for arm in ("fresh", "reopen", "summary"):
+        assert not "".join(said[arm]).strip(), said[arm]
 
 
 def test_what_cannot_be_compared_is_left_out_and_said(go):
     r = go(FAKE_MODE="no-handoff")
     assert "no handoff" in bench.problem(r)
-    r = go("s", FAKE_MODE="", FAKE_START="50")
-    assert "includes the old session" in bench.problem(r)
     v = bench.verdict([r])
     assert (v["result"], v["compared"], len(v["left_out"])) == ("UNDECIDED", 0, 1)
     assert "nothing to compare" in bench.report([r], v)
+
+
+def test_a_resumed_session_pays_only_for_what_it_adds(go):
+    # The old session cost 17 turns of 0.25.
+    r = go(FAKE_START="4.25")
+    assert bench.problem(r) is None, r
+    assert r["arms"]["reopen"]["usd"] == 1.0
+    assert r["arms"]["summary"]["usd"] == 2.0
+
+
+def test_only_the_pickup_arm_can_see_velra(go, tmp_path):
+    seen = tmp_path / "seen"
+    seen.mkdir()
+    go(FAKE_LOOK=str(seen))
+    looks = [".velra" in p.read_text().split() for p in sorted(seen.iterdir())]
+    # The old session, then the arms in order.
+    assert looks == [False, True, False, False, False]
 
 
 def test_the_cold_cost_follows_the_models_own_prices():
@@ -172,12 +186,15 @@ def test_the_cold_cost_follows_the_models_own_prices():
 
 
 def rows(pickup, reopen, *, correct=True, read=1_000):
-    arm = lambda usd, ok: {"usd": usd, "cold_usd": usd, "finished": True,  # noqa: E731
-                           "correct": ok, "reread_tokens": read, "requests": 1,
-                           "cost_carried_over": False, "cut_off": False, "handoff_seen": True}
-    return [{"scenario": A, "seed": i, "source_context_tokens": 1, "arms": {
-        "pickup": arm(pickup, correct), "reopen": arm(reopen, True),
-        "summary": arm(reopen, True)}} for i in range(3)]
+    def arm(name, usd, ok):
+        return {"usd": usd, "cold_usd": usd, "finished": True, "correct": ok,
+                "kept_the_rule": ok, "reread_tokens": read, "requests": 1,
+                "cut_off": False, "marks": [],
+                "wall_seconds": 1, "read_transcripts": False,
+                "handoff_seen": name == "pickup"}
+    return [{"task": A, "seed": i, "source_context_tokens": 1, "arms": {
+        a: arm(a, pickup if a == "pickup" else reopen, correct or a != "pickup")
+        for a in bench.ARMS}} for i in range(3)]
 
 
 def test_a_missed_target_is_a_failure():
@@ -190,9 +207,35 @@ def test_a_missed_target_is_a_failure():
 
 
 def test_nothing_starts_without_both_consents(monkeypatch, tmp_path):
-    monkeypatch.delenv(safety.LIVE_ENV, raising=False)
-    monkeypatch.setattr(sys, "argv", ["run.py", "--live", "--results-root",
+    monkeypatch.delenv(bench.LIVE_ENV, raising=False)
+    monkeypatch.setattr(sys, "argv", ["run.py", "--live", "--results",
                                       str(tmp_path / "x")])
-    with pytest.raises(safety.LiveExecutionRefused):
+    with pytest.raises(SystemExit, match=bench.LIVE_ENV):
         bench.main()
     assert not (tmp_path / "x").exists()
+
+
+def test_nothing_of_a_surrounding_session_reaches_a_run(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "outer")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/elsewhere")
+    env = bench.session_env(tmp_path, tmp_path)
+    assert {k for k in env if k.startswith("CLAUDE")} \
+        == {"CLAUDE_PROJECT_DIR", "CLAUDE_CODE_DISABLE_AUTO_MEMORY"}
+
+
+@pytest.mark.parametrize("name", list(tasks.TASKS))
+def test_a_task_is_what_it_claims(name, tmp_path):
+    task, tree = tasks.TASKS[name], tmp_path / "tree"
+    commit = tasks.build(task, tree)
+    tasks.generate_logs(tree, 1_000, "s")
+    assert tasks.unfinished(task, tree, commit) is None
+    tasks.write(tree / task.file, task.rejected)
+    got = tasks.judge(task, tree)
+    assert got["finished"] and not got["kept_the_rule"] and not got["correct"]
+    assert "changes" in tasks.unfinished(task, tree, commit)
+    tasks.write(tree / task.file, task.fix)
+    assert tasks.judge(task, tree)["correct"]
+    # The right fix does not excuse leaving the scope the user set.
+    tasks.write(tree / task.off_limits[0], "")
+    assert not tasks.judge(task, tree)["stayed_in_scope"]

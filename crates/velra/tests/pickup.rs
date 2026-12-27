@@ -447,7 +447,7 @@ fn a_message_from_vs_code_is_read_for_what_was_typed() {
         &[
             "<VELRA_PICKUP",
             "Payment retries need the original key.",
-            "Last request: why is there no pickup command? [pasted: \u{276f} velra setup",
+            "- why is there no pickup command? [pasted: \u{276f} velra setup",
         ],
     );
     assert!(!got.contains("pasted_content"), "{got}");
@@ -524,6 +524,60 @@ fn a_file_written_again_with_the_same_content_has_not_changed() {
     let (_, text) = a.velra(&["pickup", A]);
     has(&text, &["changed since: src/b.py"]);
     assert!(!text.contains("changed since: src/a.py"), "{text}");
+}
+
+/// An agent edits through the shell as often as through its tools, and what
+/// the user said on the way is worth more than their last word (D173).
+#[test]
+fn an_attempt_through_the_shell_and_the_users_directions_are_handed_on() {
+    let mut a = Agent::new();
+    a.env.write_file("src/retry.py", "key = make_key()\n");
+    a.env.write_file("src/ledger.py", "total = 0\n");
+    tick();
+    a.session(A);
+    a.prompt("Run the suite and tell me what is red.");
+    a.fails(
+        "pytest -q",
+        "FAILED tests/test_retry.py::test_key - x\n3 failed",
+    );
+    a.batch();
+    a.prompt("I only want the retry one. Leave the ledger alone, it is not ours.");
+    a.prompt("Try memoising the key in src/retry.py and run the retry tests.");
+    let shell = |a: &mut Agent, command: &str, text: &str| {
+        tick();
+        a.tool("Bash", json!({"command": command}), |env| {
+            env.write_file("src/retry.py", text);
+            Ok(json!({"stdout": "", "stderr": "", "interrupted": false}))
+        });
+        a.batch();
+    };
+    shell(
+        &mut a,
+        "python - <<'E'\nmemoise\nE",
+        "key = _memo.setdefault()\n",
+    );
+    a.prompt("Green, but that is process-wide state. Revert it.");
+    shell(&mut a, "git restore src/retry.py", "key = make_key()\n");
+    a.stop("Reverted. The key is built inside the loop in src/retry.py, so every attempt gets a new one.");
+    a.prompt("Next, look at retry_backoff and where the key is built.");
+    a.prompt("I have to go. Stop here.");
+    a.stop("Stopping here.");
+    a.batch();
+    let text = a.pickup(B, "");
+    has(
+        &text,
+        &[
+            "- I only want the retry one. Leave the ledger alone, it is not ours.",
+            "- Next, look at retry_backoff and where the key is built.\n- I have to go. Stop here.\n",
+            "- src/retry.py: changed by `python - <<'E'",
+            "put back by `git restore src/retry.py`",
+            "- src/retry.py (1 lines; changed through the shell)",
+            "not checked: \"Reverted. The key is built inside the loop",
+            "FAILED `pytest -q`",
+            "no changes since",
+        ],
+    );
+    assert!(!text.contains("Changed without the edit tools"), "{text}");
 }
 
 /// A failure the next session cleared is not handed on, and the files it named

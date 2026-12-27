@@ -3,27 +3,14 @@
 The maintainer's runbook. It covers what publishes what, and the order that
 keeps the installers, the npm launcher and `cargo binstall` consistent.
 
-## State of v0.1.2 (2026-09-30)
+## State
 
-| Channel | Published | This branch |
-|---|---|---|
-| GitHub Releases (installers, npm launcher, binstall download from here) | **v0.1.1** | 0.1.2 prepared |
-| npm `velra` | **0.1.1** | `npm/velra/package.json` = 0.1.2 |
-| crates.io `velra`, `velra-core` | **0.1.1** | `Cargo.toml` workspace version = 0.1.2 |
-| git tag `v0.1.2` | not created | — |
+**0.1.2** is published on GitHub Releases, npm and crates.io (2026-10-07). What
+is on `main` since removes commands and moves the database to schema v4, so it
+needs a new minor version.
 
-Checked on 2026-09-30 against the GitHub releases API, the npm registry and
-crates.io: nothing for 0.1.2 has been published. Until it is,
-`install.ps1`/`install.sh` resolve `releases/latest`, which is 0.1.1.
-
-Open before publishing:
-
-- **macOS CI.** The last CI run on macOS (`108c70d`) failed; the fix (D146)
-  has not run on macOS. CI runs on pull requests, pushes to `main` and
-  manual dispatch, so open the release pull request (or dispatch CI on the
-  branch) and require a green `test (macos-latest)` job.
-- **E2E checklist.** [`E2E_CHECKLIST.md`](E2E_CHECKLIST.md) has not been
-  completed against a real Claude Code for this release tree.
+Open before publishing it: CI green on macOS and Windows, and
+[`E2E_CHECKLIST.md`](E2E_CHECKLIST.md) on a real Claude Code.
 
 ## What depends on what
 
@@ -37,13 +24,13 @@ Open before publishing:
   `releases/latest/download/…`, or `releases/download/v$VELRA_VERSION/…` when
   pinned. They verify the `.sha256`.
 - **npm launcher** (`npm/velra/bin/velra.js`) downloads
-  `releases/download/v<package version>/…`. A published npm 0.1.2 therefore
-  needs a GitHub release **v0.1.2** to exist, or `npx velra` fails on first
+  `releases/download/v<package version>/…`. A published npm <version> therefore
+  needs a GitHub release **v<version>** to exist, or `npx velra` fails on first
   run.
 - **`cargo binstall`** uses `package.metadata.binstall` in
   `crates/velra/Cargo.toml` → `releases/download/v{version}/velra-{target}.{tar.gz|zip}`.
   It has the same dependency on the GitHub release.
-- **crates.io**: `velra` depends on `velra-core = "0.1.2"`, so `velra-core`
+- **crates.io**: `velra` depends on `velra-core = "<version>"`, so `velra-core`
   must be published first.
 - **Homebrew**: `install/homebrew/velra.rb` is a *template* for the
   separate `aryanghai12/homebrew-tap` repository, with placeholder checksums.
@@ -60,7 +47,7 @@ tag.
 Because the GitHub release is created by a tag push, the artifact step and
 the tag step are coupled. Pick one of these deliberately:
 
-- **A. Tag-driven (what the workflow supports).** Merge, tag `v0.1.2` on the
+- **A. Tag-driven (what the workflow supports).** Merge, tag `v<version>` on the
   merged commit, and let `release.yml` publish the six archives. Then publish
   npm and crates.io, update Homebrew, and validate. The tag comes before
   npm/crates.io, not after.
@@ -79,23 +66,23 @@ Either way, never move or recreate an existing tag.
 Before publishing:
 
 - [ ] `cargo fmt --all -- --check`, `cargo clippy … -D warnings`, `cargo test --workspace --all-features` green on the release commit (CI on all three OSes)
-- [ ] `python -m pytest bench/tests -q`, `python bench/tokenburn/run.py --selftest`, `python scripts/smoke.py` green
-- [ ] `velra --version` from a release build reports `0.1.2` and the release commit
+- [ ] `python -m pytest bench/tests -q`, `python scripts/smoke.py` green
+- [ ] `velra --version` from a release build reports `<version>` and the release commit
 - [ ] `cargo publish --dry-run -p velra-core` succeeds
 - [ ] `npm pack --dry-run` in `npm/velra` lists only `bin/velra.js`, `README.md`, `package.json`
-- [ ] [`docs/E2E_CHECKLIST.md`](E2E_CHECKLIST.md) completed on a real Claude Code install, including the restore steps
+- [ ] [`docs/E2E_CHECKLIST.md`](E2E_CHECKLIST.md) completed on a real Claude Code install
 
 Publish (maintainer):
 
-- [ ] GitHub release `v0.1.2` with all six archives, their `.sha256` files and `sha256.sum`
+- [ ] GitHub release `v<version>` with all six archives, their `.sha256` files and `sha256.sum`
 - [ ] `cargo publish -p velra-core`, then `cargo publish -p velra`
 - [ ] `npm publish` from `npm/velra`
 - [ ] (optional) Homebrew tap formula filled from `sha256.sum` and published
 
 Validate after publishing:
 
-- [ ] Windows: `irm …/install/install.ps1 | iex` in a clean profile → `velra --version` shows 0.1.2; `velra restore --help` works
+- [ ] Windows: `irm …/install/install.ps1 | iex` in a clean profile → `velra --version` shows <version>; `velra pickup --help` works
 - [ ] macOS/Linux: `install.sh` the same
-- [ ] `npx velra@0.1.2 --version` downloads, verifies and runs 0.1.2
-- [ ] `cargo binstall velra@0.1.2` fetches the archive (no compile)
-- [ ] Update the "Release status" notes in `README.md` and `docs/INSTALL.md`, and date the `[0.1.2]` heading in `CHANGELOG.md`
+- [ ] `npx velra@<version> --version` downloads, verifies and runs <version>
+- [ ] `cargo binstall velra@<version>` fetches the archive (no compile)
+- [ ] Update the "Release status" notes in `README.md` and `docs/INSTALL.md`, and date the `[Unreleased]` heading in `CHANGELOG.md`

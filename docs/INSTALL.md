@@ -19,8 +19,8 @@ your `PATH`, then register its hooks with Claude Code (`velra enable`).
 
 | | |
 |---|---|
-| **Claude Code** | Any version with hooks. `SessionStart`, which restore delivery depends on, arrived in 1.0.62. Velra detects the installed version and registers only the hooks it supports ([compatibility](CONFIGURATION.md#claude-code-version-compatibility)). The v0.1.2 benchmark ran on **2.1.280**. |
-| **Operating system** | Windows 10/11 (x64, ARM64), macOS (Apple silicon, Intel), Linux (x64, aarch64). CI runs the test suite on Windows x64, Linux x64 and macOS arm64; the other targets are built, not tested. The live benchmark ran on Windows 11 x64 only. Current per-platform status: [Guarantees → Platform support](GUARANTEES.md#platform-support). |
+| **Claude Code** | Any version with hooks. Velra detects the installed version and registers only the hooks it supports ([compatibility](CONFIGURATION.md#claude-code-version-compatibility)). The benchmark ran on **2.1.358**. |
+| **Operating system** | Windows 10/11 (x64, ARM64), macOS (Apple silicon, Intel), Linux (x64, aarch64). CI runs the test suite on Windows x64, Linux x64 and macOS arm64; the other targets are built, not tested. The live benchmark ran on Linux x64 only. Current per-platform status: [Guarantees → Platform support](GUARANTEES.md#platform-support). |
 | **Prebuilt install** | Nothing else: no compiler, no Rust, no Node (unless you use the npm launcher). |
 | **Building from source** | Rust **1.98** or newer, plus a C compiler for the bundled SQLite ([below](#build-from-source)). |
 
@@ -37,22 +37,10 @@ verifies it. Release archives carry GitHub build-provenance attestations.
 
 ## Which version you get
 
-**`velra restore` and staged `SessionStart` delivery need Velra 0.1.2 or
-later.** Check with:
-
-```bash
-velra --version
-# velra 0.1.2 (<commit>, <target>)
-```
-
-The installers, the npm launcher and `cargo binstall` all fetch a **published
-GitHub release**. The installers default to the latest one.
-
-> **Release status:** the latest published release is **0.1.2** (2026-10-07) on
-> GitHub Releases, npm and crates.io. `VELRA_VERSION=0.1.2` pins it.
-
-If `velra --version` shows 0.1.1, the only visible difference is that `velra
-restore` is an unrecognised subcommand. Everything else works.
+The installers, the npm launcher and `cargo binstall` fetch a **published
+GitHub release**, by default the latest one: **0.1.2** (2026-10-07). It does
+not have `/pickup` yet. Until the next release, [build from
+source](#build-from-source).
 
 ## Install a prebuilt binary
 
@@ -208,10 +196,10 @@ Preview the exact change without writing anything:
 velra enable --dry-run
 ```
 
-Hooks registered, 13 handlers across 10 events on a current Claude Code:
+Hooks registered, 11 handlers across 8 events on a current Claude Code:
 `SessionStart`, `UserPromptSubmit`, `PreToolUse` (edits, Bash, PowerShell),
 `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`, `Stop` (hook and async
-reducer), `PreCompact`, `PostCompact`, `SessionEnd`. On older Claude Code
+reducer), `SessionEnd`. On older Claude Code
 versions, unsupported events are skipped and listed.
 
 Running `velra enable` again is safe. It also repairs a moved binary path.
@@ -227,13 +215,13 @@ velra doctor
 `velra status` (exit 0 when healthy; paths shortened):
 
 ```
-✓ Enabled (13 hook handlers registered)
+✓ Enabled (11 hook handlers registered)
   Claude Code: 2.1.280
   Binary:      ~/Videos/Velra/target/release/velra.exe
   Database:    ~/.velra/velra.db (232 KiB)
   Tracking:    3 session(s), 78 event(s)
   Last event:  7d ago
-  Continuations: none live
+  Features:    all on (`velra set` lists them)
 ```
 
 `velra doctor` exits non-zero if any check fails:
@@ -241,8 +229,8 @@ velra doctor
 ```
 ✓ settings parse: ~/.claude/settings.json
 ✓ binary: ~/Videos/Velra/target/release/velra.exe
-✓ 13 hook handlers registered across 10 events
-✓ database: WAL, schema v3
+✓ 11 hook handlers registered across 8 events
+✓ database: WAL, schema v4
 ✓ last hook event 7d ago
 ✓ no recent errors
 ```
@@ -258,11 +246,12 @@ then run `velra enable` once so the registered path and hook set match the
 new binary. Upgrades keep your database: the schema migrates forward in
 place, in one transaction that is rolled back whole if it cannot complete.
 
-Upgrading from 0.1.1 migrates the database from schema v2 to v3 (it adds
-the `constraints` table). Migrations are forward-only, so going back is
-not supported: 0.1.1 refuses a database with a newer schema, its hooks
-record nothing into it, and it logs `newer than this binary` to
-`logs/errors.log`. Reinstall 0.1.2 or later to use the database again.
+Migrations are forward-only. An older Velra refuses a database with a newer
+schema: its hooks record nothing into it and log `newer than this binary` to
+`logs/errors.log`.
+
+From 0.1.2, `velra restore` and `velra inspect` are gone, and nothing is
+written back after `/compact`. `/pickup` replaces them.
 
 ## Uninstall
 

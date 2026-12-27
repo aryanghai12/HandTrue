@@ -33,6 +33,8 @@ const REDUCE_DEADLINE_MS: u64 = 900;
 const LOOK_UNTIL_MS: u64 = 170;
 /// The latest a synchronous hook starts writing the state file.
 const STATE_FILE_UNTIL_MS: u64 = 200;
+/// When the reducer stops reading files to remember what they hold.
+const REMEMBER_UNTIL_MS: u64 = 700;
 /// Longest wait for `git log` after a commit.
 const GIT_LOG_MS: u64 = 120;
 /// Hard cap on stdin (§8.1 rule 4).
@@ -1383,9 +1385,11 @@ fn run_reduce(home: &Path, ts_ms: i64, raw: &[u8], started: &Instant) -> Result<
                 let file_on = ctx.is_git && ctx.on(Feature::StateFile);
                 let looked = handoff::since_ms(&db.conn, &ctx.session_id).and_then(|since| {
                     let until = Some(ctx.at(REDUCE_DEADLINE_MS));
-                    let seen = changes::since(&ctx.root, since, until);
-                    changes::remember(&db.conn, &ctx.project_id, &ctx.root, &seen, until)?;
+                    let all = changes::all(&ctx.root, until);
+                    let hashing = Some(ctx.at(REMEMBER_UNTIL_MS));
+                    changes::remember(&db.conn, &ctx.project_id, &ctx.root, &all, hashing)?;
                     if file_on {
+                        let seen = all.later_than(since);
                         write_state_file(&ctx, &db.conn, &seen, time::local_offset_secs(ts_ms))?;
                     }
                     Ok(())

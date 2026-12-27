@@ -15,6 +15,7 @@
 use crate::hash;
 use ignore::{WalkBuilder, WalkState};
 use rusqlite::{params, Connection};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -59,6 +60,18 @@ impl Changes {
             .collect();
         (known || !found.is_empty()).then_some(found)
     }
+
+    /// The part of a wider look that is about what changed after `since_ms`.
+    pub fn later_than(&self, since_ms: i64) -> Changes {
+        let later = |f: &&Changed| f.ms > since_ms;
+        let files: Vec<Changed> = self.files.iter().filter(later).cloned().collect();
+        let fits = files.len() < FILES_MAX;
+        Changes {
+            since_ms: since_ms.max(self.since_ms),
+            files: files.into_iter().take(FILES_MAX).collect(),
+            complete: self.complete && fits,
+        }
+    }
 }
 
 /// Directories never looked into, whether or not they are ignored: installed
@@ -84,6 +97,8 @@ const SKIPPED: &[&str] = &[
 
 /// Most files reported. Past this the exact list serves nobody.
 const FILES_MAX: usize = 2_000;
+/// Most files whose content is remembered.
+const ALL_MAX: usize = 20_000;
 
 fn ms(t: std::io::Result<SystemTime>) -> i64 {
     t.ok()
@@ -112,6 +127,15 @@ pub fn changed_ms(meta: &std::fs::Metadata) -> i64 {
 /// left out: a test run writes its caches and reports, and those are not the
 /// work. Stops at `deadline`.
 pub fn since(root: &Path, since_ms: i64, deadline: Option<Instant>) -> Changes {
+    walk(root, since_ms, FILES_MAX, deadline)
+}
+
+/// Every file under `root`, for [`remember`].
+pub fn all(root: &Path, deadline: Option<Instant>) -> Changes {
+    walk(root, i64::MIN, ALL_MAX, deadline)
+}
+
+fn walk(root: &Path, since_ms: i64, max: usize, deadline: Option<Instant>) -> Changes {
     let found: Mutex<Vec<Changed>> = Mutex::new(Vec::new());
     let complete = AtomicBool::new(root.is_dir());
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(6));
@@ -152,7 +176,7 @@ pub fn since(root: &Path, since_ms: i64, deadline: Option<Instant>) -> Changes {
                 };
                 let path = crate::paths::to_slash(&rel.to_string_lossy());
                 let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
-                if found.len() >= FILES_MAX {
+                if found.len() >= max {
                     complete.store(false, Ordering::Relaxed);
                     return WalkState::Quit;
                 }
@@ -172,13 +196,15 @@ pub fn since(root: &Path, since_ms: i64, deadline: Option<Instant>) -> Changes {
 /// Versions kept of one file.
 const VERSIONS_MAX: i64 = 20;
 
-/// Remembers what each file of `seen` holds, from the moment it last changed.
+/// Remembers what each file of `seen` holds, from the moment it last changed;
+/// the latest changes first. Returns how many were new.
 ///
 /// A file's time says that it was written, not that it is different: switching
-/// a branch and back, or merging it, gives every file a new time and the same
-/// content. With what a file held when a check ran on record,
-/// `evidence::changed_after` can tell the two apart (DECISIONS D170). Files
-/// already remembered cost nothing. Stops at `deadline`.
+/// a branch and back, or `git restore`, gives a file a new time and the
+/// content it had. With what a file held when a check ran on record,
+/// `evidence::changed_after` can tell the two apart (DECISIONS D170). What is
+/// remembered already costs nothing, so a look that ran out of time goes on
+/// at the next one. Stops at `deadline`.
 pub fn remember(
     conn: &Connection,
     project_id: &str,
@@ -186,25 +212,27 @@ pub fn remember(
     seen: &Changes,
     deadline: Option<Instant>,
 ) -> rusqlite::Result<usize> {
+    let known: HashSet<(String, i64)> = conn
+        .prepare_cached("SELECT path, changed_ms FROM disk_versions WHERE project_id = ?1")?
+        .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut unknown: Vec<&Changed> = seen
+        .files
+        .iter()
+        .filter(|f| !known.contains(&(f.path.clone(), f.ms)))
+        .collect();
+    unknown.sort_by_key(|f| std::cmp::Reverse(f.ms));
     let mut new: Vec<(&Changed, String)> = Vec::new();
-    {
-        let mut known = conn.prepare_cached(
-            "SELECT 1 FROM disk_versions WHERE project_id = ?1 AND path = ?2 AND changed_ms = ?3",
-        )?;
-        for f in &seen.files {
-            if deadline.is_some_and(|d| Instant::now() >= d) {
-                break;
-            }
-            if known.exists(params![project_id, f.path, f.ms])? {
-                continue;
-            }
-            let file = root.join(&f.path);
-            let hash = hash::hash_file(&file).0;
-            // Read whole, and not written again meanwhile.
-            let still = std::fs::metadata(&file).is_ok_and(|m| changed_ms(&m) == f.ms);
-            if still && hash::is_content(&hash) {
-                new.push((f, hash));
-            }
+    for f in unknown {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            break;
+        }
+        let file = root.join(&f.path);
+        let hash = hash::hash_file(&file).0;
+        // Read whole, and not written again meanwhile.
+        let still = std::fs::metadata(&file).is_ok_and(|m| changed_ms(&m) == f.ms);
+        if still && hash::is_content(&hash) {
+            new.push((f, hash));
         }
     }
     if new.is_empty() {

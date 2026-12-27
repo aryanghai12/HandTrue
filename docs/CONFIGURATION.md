@@ -3,13 +3,10 @@
 Velra needs no configuration. Everything on this page is optional.
 
 - [Files and directories](#files-and-directories)
-- [`config.toml`](#configtoml)
 - [Environment variables](#environment-variables)
 - [Hook registration](#hook-registration)
-- [SessionStart behaviour](#sessionstart-behaviour)
 - [Claude Code version compatibility](#claude-code-version-compatibility)
 - [Failure behaviour](#failure-behaviour)
-- [Debug and trace controls](#debug-and-trace-controls)
 - [Inspecting the active configuration](#inspecting-the-active-configuration)
 
 ---
@@ -22,17 +19,15 @@ and files `0600`.
 
 | Path | Contents | Safe to delete? |
 |---|---|---|
-| `velra.db` (+ `-wal`, `-shm`) | SQLite event log and derived task state, schema v3, WAL mode | only through `velra disable --purge`; all history is lost |
+| `velra.db` (+ `-wal`, `-shm`) | SQLite event log and derived task state, schema v4, WAL mode | only through `velra disable --purge`; all history is lost |
 | `spool/` | events written while the database was busy, ingested by the next reducer pass | no: it is recorded state waiting to land |
 | `spool/bad/` | spool files that were not an event (not UTF-8, not JSON, not an object); never ingested | yes, after reading them if you are reporting a bug |
-| `staged/<workspace_id>/capsule.<gen>.json` (and `.claimed`) | a capsule staged by `velra restore`, and its claim while a session start delivers it | use `velra restore --clear` |
 | `logs/errors.log` | one line per internal error or refusal; rotated at 1 MiB, 3 files kept | yes |
-| `logs/debug.log` | per-invocation timing and delivery lines, only with `VELRA_LOG=debug` | yes |
+| `logs/debug.log` | per-invocation timing, only with `VELRA_LOG=debug` | yes |
 | `backups/settings.json.<timestamp>.bak` | your Claude Code settings as they were before each `enable`/`disable` | kept even by `--purge` |
 | `state.json` | what `velra enable` did: binary path, settings path, versions | rewritten by `enable` |
 | `options.json` | which parts are off, everywhere or by project (`velra set`) | the parts it controls stay off until `velra enable` |
 | `state-files/` | which repositories hold a state file, for `disable` | no |
-| `config.toml` | your optional settings | yours |
 | `disabled` | if this file exists, every hook exits immediately | yours: the kill switch |
 | `bin/`, `cache/` | installer binary; npm launcher download cache; `cache/held/`, which returns to a session were held | by uninstalling |
 | `velra.db.corrupt-*` | a database Velra could not open, moved aside before starting fresh | after you have looked |
@@ -43,27 +38,6 @@ Outside `$VELRA_HOME` Velra edits your user-level Claude Code settings file
 beside it, and writes `.velra/STATE.md` in Git repositories
 ([Pickup](PICKUP.md#the-state-file)). `velra disable` takes all three out.
 
-## `config.toml`
-
-`$VELRA_HOME/config.toml` is read if it exists. It has one key:
-
-```toml
-# Capsule target size, in Velra's estimated tokens.
-# Default 740. Values below 64 are raised to 64. The renderer never exceeds
-# its hard ceiling of 1,000 tokens / 9,500 characters, whatever you set.
-budget_tokens = 600
-```
-
-`budget_tokens` applies to every capsule Velra renders: `/compact`
-continuations, `velra restore`, and `velra inspect` previews. A smaller
-budget drops more detail through the truncation ladder; a larger one keeps
-more, up to the ceiling, and costs that much more context in every session
-that receives the capsule. [Guarantees → The budget trade-off](GUARANTEES.md#known-limitations)
-explains what goes first.
-
-An unreadable or invalid file is ignored and the defaults apply. To confirm
-the value in effect, check `tokens` in `velra restore --dry-run --json`.
-
 ## Environment variables
 
 Read by the binary at runtime:
@@ -72,7 +46,7 @@ Read by the binary at runtime:
 |---|---|---|
 | `VELRA_HOME` | state directory | `~/.velra` |
 | `VELRA_DISABLE=1` | kill switch: every hook exits immediately without touching the database | unset |
-| `VELRA_LOG=debug` | per-invocation timing and delivery lines in `logs/debug.log` | unset |
+| `VELRA_LOG=debug` | per-invocation timing in `logs/debug.log` | unset |
 | `VELRA_CLAUDE_VERSION` | assume this Claude Code version instead of detecting it, for example `2.1.280` | detected |
 | `CLAUDE_CONFIG_DIR` | where Claude Code's `settings.json` lives, honoured as Claude Code honours it | `~/.claude` |
 | `CLAUDE_PROJECT_DIR` | the workspace root, overriding the git-root search (Claude Code sets it for hooks) | unset |
@@ -92,7 +66,7 @@ Variables named `VELRA_TEST_*` exist only in test builds compiled with the
 ## Hook registration
 
 `velra enable` edits `~/.claude/settings.json` (or
-`$CLAUDE_CONFIG_DIR/settings.json`) and adds these 13 handlers across 10
+`$CLAUDE_CONFIG_DIR/settings.json`) and adds these 11 handlers across 8
 events, each running `<absolute path to velra> <args>`:
 
 | Event | Matcher | Command | Mode | Timeout | Registered when |
@@ -107,8 +81,6 @@ events, each running `<absolute path to velra> <args>`:
 | `PostToolBatch` | — | `reduce` | async | 30 s | ≥ 2.1.268 |
 | `Stop` | — | `hook stop` | sync | 10 s | always |
 | `Stop` | — | `reduce` | async | 30 s | ≥ 2.1.23 |
-| `PreCompact` | — | `hook pre-compact` | sync | 10 s | ≥ 1.0.48 |
-| `PostCompact` | — | `hook post-compact` | async | 30 s | ≥ 2.1.76 |
 | `SessionEnd` | — | `hook session-end` | sync | 1 s | ≥ 1.0.85 |
 
 The timeouts are Claude Code's limits. Velra's own watchdog ends a
@@ -125,28 +97,6 @@ alone. Project-level `.claude/settings*.json` is never touched. If
 `"disableAllHooks": true` is set, no hooks run, and `enable` and `doctor`
 warn about it.
 
-## SessionStart behaviour
-
-`SessionStart` is where both kinds of capsule are delivered:
-
-| Source | In-session continuation (after `/compact`) | Staged capsule (`velra restore`) |
-|---|---|---|
-| `startup` | — | **delivered, at most once** |
-| `compact` | delivered | left staged |
-| `resume` | delivered, if one is live | left staged |
-| `clear` | the live continuation is expired; the recorded state is kept | left staged |
-| `fork` / unknown | — | left staged |
-
-The in-session continuation is also delivered on the first
-`UserPromptSubmit` or `PostToolUse` after compaction, whichever fires
-first. After the first write no other channel writes it; the prompt channel
-writes it again (up to three writes in all) only when the previous turn
-ended before any tool call or turn end. A continuation older than 7 days is
-not written ([Guarantees → Delivery semantics](GUARANTEES.md#delivery-semantics-precisely)).
-
-None of this is configurable. The sources a staged record accepts are data
-inside the record (`deliver_on`), not a setting.
-
 ## Claude Code version compatibility
 
 `velra enable`, `status` and `doctor` detect the Claude Code version in this
@@ -162,13 +112,13 @@ order:
 
 The version decides which hooks are registered (table above). Other gates:
 the exec form of hook commands (≥ 2.1.139), the `if` field (≥ 2.1.85), and
-`prompt_id` in hook input (≥ 2.1.196; older versions fall back to
-timestamps for delivery keys, and `doctor` warns). After upgrading Claude
+`prompt_id` in hook input (≥ 2.1.196; without it a prompt is told apart by its
+time, and `doctor` warns). After upgrading Claude
 Code across one of those versions, run `velra enable` again.
 
 The hook payloads Velra depends on are replayed in the test suite from
 fixtures recorded with Claude Code 2.1.272
-(`tests/fixtures/claude-code/2.1.272/`). The live benchmark ran on 2.1.280.
+(`tests/fixtures/claude-code/2.1.272/`). The live benchmark ran on 2.1.358.
 
 ## Failure behaviour
 
@@ -195,18 +145,6 @@ To switch Velra off:
 | every session, until undone | create `~/.velra/disabled` |
 | remove the hooks | `velra disable` |
 
-## Debug and trace controls
-
-| Control | What it gives you |
-|---|---|
-| `VELRA_LOG=debug` (in Claude Code's environment) | `logs/debug.log`: per-hook phase timing, and `restored staged capsule from session <id> (<n> tokens, <hash>)` on every staged delivery |
-| `logs/errors.log` (always on) | internal errors and refusals, such as a stale or corrupt staged capsule |
-| `velra inspect --trace <marker>` | where a string was lost between the recorded events and the capsule, and why |
-| `velra inspect --section <name>` | untruncated detail behind a capsule section |
-| `velra restore --dry-run` | the exact capsule that would be staged |
-
-See [Troubleshooting](TROUBLESHOOTING.md) for how to use them.
-
 ## Inspecting the active configuration
 
 ```bash
@@ -214,7 +152,6 @@ velra status --json      # binary, detected Claude Code version, database, handl
 velra doctor             # settings file, registrations, database, logs
 velra enable --dry-run   # the diff between your settings and what Velra would register
 cat ~/.velra/state.json  # what `velra enable` recorded
-cat ~/.velra/config.toml
 ```
 
 ---

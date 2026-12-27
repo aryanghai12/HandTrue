@@ -99,11 +99,11 @@ jobs:
         run: cargo build --release -p velra
       - name: Run budgets
         continue-on-error: true
-        run: bash bench/legacy/run.sh
+        run: bash bench/latency.sh
         env:
           TZ: UTC
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: benchmark-results
-          path: bench/results/
+          path: target/latency/

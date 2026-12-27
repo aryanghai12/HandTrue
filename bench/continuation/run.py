@@ -1,48 +1,50 @@
 #!/usr/bin/env python3
-"""Phase 2: what does it cost to finish a task after leaving a session?
+"""What does it cost to finish a task after leaving a session, and is the
+result right?
 
     python bench/continuation/run.py --check
     VELRA_ALLOW_LIVE_BENCHMARK=1 python bench/continuation/run.py --live \\
-        --results-root bench/results/continuation-1 --replicates 3
+        --results bench/results/continuation-1
 
-One source session works on a task and leaves it unfinished. The same
-unfinished state is then continued in three ways ("arms"):
+One old session works on a task and leaves it unfinished. The same unfinished
+state is then continued in four ways ("arms"):
 
+    pickup   a new session starts with /pickup
+    fresh    a new session starts with nothing but the repository
     reopen   the old session is resumed
     summary  the old session is resumed and compacted, then goes on
-    pickup   a new session starts with /pickup
 
-The task counts as finished when its target test passes. Until then the arm
-is told to go on, at most `NUDGES` times, and everything it spends counts.
-Whether the result is *correct* is judged afterwards by the scenario's own
-rules (`tokenburn/metrics.py`), which include a constraint and a rejected
-approach that exist only in the old conversation.
-
-The scenarios, the context load and the scoring are the Token-Burn
-benchmark's. That one never reopened the old session; this one exists to.
+A task counts as finished when its test passes. Until then the arm is told to
+go on, at most `NUDGES` times, and everything it spends counts. Whether the
+result is *correct* is judged afterwards by `tasks.judge`, whose rules include
+one the user stated only in the old conversation.
 
 What a reader has to know about the numbers:
 
-* `pickup` runs first, on the tree the source session left. The others run on
-  copies: a copy gives every file a new change time, which Velra would report
-  as changed. Going first also means no arm warmed the prompt cache for it.
-* The arms run within minutes of the source session, while its cache may still
-  be warm. People come back later. `cold_usd` therefore charges what the first
+* `pickup` runs first, on the tree the old session left. The others run on
+  copies. Going first also means no arm warmed the prompt cache for it.
+* The arms run within minutes of the old session, while its cache may still be
+  warm. People come back later. `cold_usd` therefore charges what the first
   request read from the cache at the price of writing it. It is a calculation
   from measured tokens, and is reported beside the measured cost.
-* Claude Code runs with its own temporary configuration directory, so the user's settings, sessions and hooks are not involved. That
-  directory has no login: set CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`)
-  or ANTHROPIC_API_KEY.
+* Dollars are what Claude Code reports for the tokens used. On a subscription
+  nothing is billed; the figures still compare the arms.
+* Claude Code runs on the login this machine has. It loads this run's settings
+  and none of the user's: no hooks, plugins, skills or memory of theirs, and
+  their settings file is never written. The transcripts of a run are removed
+  when it ends.
 """
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime
 import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import statistics
 import subprocess
@@ -50,16 +52,13 @@ import sys
 import tempfile
 import threading
 import time
-import types
+
+import tasks
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent
-sys.path.insert(0, str(HERE.parent))
 
-from tokenburn import (context_fixture, isolation, live_trial, metrics,  # noqa: E402
-                       parse, runroot, safety, scenarios, telemetry)
-
-ARMS = ("pickup", "reopen", "summary")
+ARMS = ("pickup", "fresh", "reopen", "summary")
 
 # Set in docs/PRODUCT_PLAN.md ("How we prove it works") before any run.
 TARGET_SAVING = 0.25
@@ -69,6 +68,14 @@ MIN_REPLICATES = 3
 
 NUDGE = "The task is not finished yet. Go on."
 NUDGES = 2
+
+LIVE_ENV = "VELRA_ALLOW_LIVE_BENCHMARK"
+CLAUDE_FLAGS = ("-p", "--input-format", "stream-json", "--output-format",
+                "stream-json", "--verbose", "--include-hook-events",
+                "--permission-mode", "bypassPermissions", "--strict-mcp-config",
+                # Not the user's settings; the run's own are given by path.
+                "--setting-sources", "project")
+EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
 #: Prices relative to one uncached input token, read on 2026-12-26 from
 #: https://platform.claude.com/docs/en/about-claude/pricing
@@ -81,7 +88,9 @@ READ = {"claude-fable-5-2": 0.025, "claude-fable-5-1": 0.025,
         "claude-sonnet-5-6": 0.05, "claude-sonnet-5-5": 0.05,
         "claude-opus-5": 0.1, "claude-sonnet-5": 0.1, "claude-haiku-4-5": 0.1}
 
-AUTH = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
+
+class UsageLimit(Exception):
+    """The plan's allowance is used up: nothing after this can be measured."""
 
 
 # ------------------------------------------------------------------ sessions
@@ -94,7 +103,7 @@ def drive(claude, args, cwd, env, log_path, next_turn, *, model, budget,
     The stream is kept as it came. Returns the session id and one mark per
     finished turn.
     """
-    cmd = [str(claude), *safety.CLAUDE_FLAGS, "--model", model,
+    cmd = [str(claude), *CLAUDE_FLAGS, "--model", model,
            "--max-budget-usd", str(budget), *args]
     started = time.time()
     err_path = log_path.with_suffix(".stderr")
@@ -135,7 +144,9 @@ def drive(claude, args, cwd, env, log_path, next_turn, *, model, budget,
                 session = session or event.get("session_id")
                 if event.get("type") != "result":
                     continue
+                said = event.get("result")
                 marks.append({"subtype": event.get("subtype"),
+                              "error": said if event.get("is_error") else None,
                               "is_error": event.get("is_error"),
                               "total_cost_usd": event.get("total_cost_usd"),
                               "usage": event.get("usage")})
@@ -166,6 +177,18 @@ def drive(claude, args, cwd, env, log_path, next_turn, *, model, budget,
 # -------------------------------------------------------------- measurements
 
 
+def read_jsonl(path: pathlib.Path) -> list[dict]:
+    out = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            out.append(event)
+    return out
+
+
 def requests(stream: pathlib.Path) -> list[dict]:
     """One entry per model request, in order: its usage and whether it edited.
 
@@ -173,9 +196,8 @@ def requests(stream: pathlib.Path) -> list[dict]:
     whole request's usage, so lines are joined by message id. Subagents'
     requests count: they are paid for as well.
     """
-    events, _ = telemetry.read_jsonl(stream)
     out: dict[str, dict] = {}
-    for e in events:
+    for e in read_jsonl(stream):
         message = e.get("message") if e.get("type") == "assistant" else None
         if not isinstance(message, dict) or not isinstance(message.get("usage"), dict):
             continue
@@ -184,7 +206,7 @@ def requests(stream: pathlib.Path) -> list[dict]:
                             "model": message.get("model")})
         for block in message.get("content") or []:
             if isinstance(block, dict) and block.get("type") == "tool_use" \
-                    and block.get("name") in parse.EDIT_TOOLS:
+                    and block.get("name") in EDIT_TOOLS:
                 r["edited"] = True
     return list(out.values())
 
@@ -215,13 +237,14 @@ def units(usage: dict, read: float) -> float:
             + OUTPUT * tokens(usage, "output_tokens"))
 
 
-def cost(run: dict, reqs: list[dict]) -> dict:
-    """Measured and cold cost of a continuation; None where not reported."""
+def cost(run: dict, reqs: list[dict], before: float = 0.0) -> dict:
+    """Measured and cold cost of a continuation; None where not reported.
+    `before` is what the figure stood at when the session was resumed."""
     totals = [m["total_cost_usd"] for m in run["marks"]]
     usages = [m["usage"] for m in run["marks"] if isinstance(m["usage"], dict)]
     known = totals and all(isinstance(t, (int, float)) for t in totals)
     # The figure counts up over the process.
-    usd = float(totals[-1]) if known else None
+    usd = float(totals[-1]) - before if known else None
     cold = None
     read = read_price(reqs[0]["model"]) if reqs else None
     if usd is not None and read is not None:
@@ -250,12 +273,12 @@ def context_size(reqs: list[dict]) -> int:
                                       "cache_creation_input_tokens"))
 
 
-def look(tree: pathlib.Path, manifest: dict) -> dict:
-    """The state of the tree, tested on a copy so that nothing is left in it."""
+def look(task: tasks.Task, tree: pathlib.Path) -> dict:
+    """The state of the tree, judged on a copy so that nothing is left in it."""
     with tempfile.TemporaryDirectory() as tmp:
         copy = pathlib.Path(tmp) / "tree"
         shutil.copytree(tree, copy, symlinks=True)
-        return live_trial.capture_final_state(copy, manifest)
+        return tasks.judge(task, copy)
 
 
 # ------------------------------------------------------------- one replicate
@@ -266,103 +289,150 @@ def write_json(path: pathlib.Path, data) -> None:
                     encoding="utf-8")
 
 
-def replicate(out: pathlib.Path, scenario_name: str, **options) -> dict:
-    """One source session and its three continuations. The work happens in a
-    temporary directory, so that no arm finds this repository above its own."""
+def session_env(home: pathlib.Path, tree: pathlib.Path) -> dict:
+    """What a terminal has, whatever this runner was started from: nothing of
+    a Claude Code session around it but a login given explicitly."""
+    keep = ("CLAUDE_CODE_OAUTH_TOKEN",)
+    env = {k: v for k, v in os.environ.items()
+           if k in keep or not (k.startswith("CLAUDE") or k == "AI_AGENT")}
+    # The same python for the agent's tests as for the judge's.
+    env["PATH"] = str(pathlib.Path(sys.executable).parent) + os.pathsep + env["PATH"]
+    return {**env, "VELRA_HOME": str(home), "CLAUDE_PROJECT_DIR": str(tree),
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def transcripts(tree: pathlib.Path) -> pathlib.Path:
+    """Where Claude Code files the sessions of `tree`."""
+    base = pathlib.Path.home() / ".claude"
+    return base / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(tree))
+
+
+def replicate(out: pathlib.Path, name: str, **options) -> dict:
+    """One old session and its continuations. The work happens in a temporary
+    directory, so that no arm finds this repository above its own."""
+    if out.exists():
+        shutil.rmtree(out)
     out.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix="continuation-") as work:
-        return _replicate(out, pathlib.Path(work).resolve(), scenario_name,
-                          **options)
+        work = pathlib.Path(work).resolve()
+        try:
+            with tempfile.TemporaryDirectory(prefix="v-") as own:
+                return _replicate(out, work, pathlib.Path(own).resolve(),
+                                  tasks.TASKS[name], **options)
+        finally:
+            ours = transcripts(work / "live" / "tree")
+            if work.name in ours.name:
+                shutil.rmtree(ours, ignore_errors=True)
 
 
-def _replicate(out: pathlib.Path, work: pathlib.Path, scenario_name: str, *,
+def _replicate(out: pathlib.Path, work: pathlib.Path, own: pathlib.Path,
+               task: tasks.Task, *,
                claude, velra, model, context: int, budget: float,
                timeout_s: float, seed: int) -> dict:
-    scenario = scenarios.get(scenario_name)
-    # The same three paths for every arm: Claude Code files a session under
-    # the directory it ran in, and Velra under the repository's.
-    live = work / "live"
-    tree, config, home = live / "tree", live / "claude", live / "velra"
+    # The same path for every arm: Claude Code files a session under the
+    # directory it ran in. What is Velra's is elsewhere, where no arm looks.
+    tree = work / "live" / "tree"
+    config, home = own / "config" / ".claude", own / "home"
     for d in (config, home):
         d.mkdir(parents=True)
-    manifest = scenario.build(tree, verify=True)
-    load = context_fixture.generate(tree, context, scenario_name, seed)
-    env = isolation.trial_env(home, tree)
-    env["CLAUDE_CONFIG_DIR"] = str(config)
-    setup = subprocess.run([str(velra), "enable"], cwd=str(tree), env=env,
+    commit = tasks.build(task, tree)
+    logs = tasks.generate_logs(tree, context, f"{task.name}|{context}|{seed}")
+    script = [t.format(**logs) for t in task.turns]
+    exclude = tree / ".git" / "info" / "exclude"
+    excluded = exclude.read_bytes()
+    env = session_env(home, tree)
+    setup = subprocess.run([str(velra), "enable"], cwd=str(tree),
+                           env={**env, "CLAUDE_CONFIG_DIR": str(config)},
                            capture_output=True, text=True)
     if setup.returncode:
-        raise SystemExit(f"velra enable failed:\n{setup.stderr}")
-    isolation.apply_memory_setting(config / "settings.json")
+        raise SystemExit(f"velra enable failed:\n{setup.stdout}{setup.stderr}")
+    # The hooks by path, and /pickup from a directory whose skills are read.
+    ours = ["--settings", str(config / "settings.json"),
+            "--add-dir", str(config.parent)]
 
     def session(name, args, turns, extra=None):
-        return drive(claude, args, tree, {**env, **(extra or {})},
+        done = drive(claude, args, tree, {**env, **(extra or {})},
                      out / f"{name}.jsonl", turns, model=model, budget=budget,
                      timeout_s=timeout_s)
+        for m in done["marks"]:
+            if re.search(r"(usage|session|weekly) limit|limit reached|hit your limit",
+                         m["error"] or "", re.I):
+                raise UsageLimit(m["error"])
+        return done
 
-    script = [t for t in scenario.turns if t != live_trial.CLEAR_TURN]
-    source = session("source", [],
+    source = session("source", ours,
                      lambda n: script[n] if n < len(script) else None)
-    record = {"scenario": scenario_name, "seed": seed, "model": model,
-              "claude_version": live_trial.claude_version(claude),
-              "context_fixture": load, "source": source,
+    # The reducer runs behind the last turn.
+    subprocess.run([str(velra), "status"], cwd=str(tree), env=env,
+                   capture_output=True)
+    record = {"task": task.name, "seed": seed, "model": model, "source": source,
               "source_context_tokens": context_size(requests(out / "source.jsonl")),
               "arms": {}}
-    handoff = isolation.validate_handoff(tree, manifest)
-    record["handoff"] = handoff
-    if len(source["marks"]) < len(script) or not handoff["source_handoff_valid"]:
-        record["invalid"] = "the source session did not end in the state the " \
-                            "scenario declares: " \
-                            + str(handoff.get("source_handoff_reason"))
+    why = "it ended early" if len(source["marks"]) < len(script) \
+        else tasks.unfinished(task, tree, commit)
+    if why:
+        record["invalid"] = f"the old session did not leave the task as intended: {why}"
         write_json(out / "replicate.json", record)
         return record
 
-    saved = work / "saved"
-    shutil.copytree(live, saved, symlinks=True)
-    go = scenario.continuation_prompt
-    plans = {"pickup": ([], [f"/pickup {go}"], None),
-             # Velra stays out of the arms that do not use it.
-             "reopen": (["--resume", source["session_id"]], [go],
-                        {"VELRA_DISABLE": "1"}),
-             "summary": (["--resume", source["session_id"]], ["/compact", go],
-                         {"VELRA_DISABLE": "1"})}
+    # The other arms find the tree as it is without Velra.
+    saved = own / "saved"
+    shutil.copytree(tree, saved, symlinks=True)
+    shutil.rmtree(saved / ".velra", ignore_errors=True)
+    (saved / ".git" / "info" / "exclude").write_bytes(excluded)
+    go = tasks.CONTINUE
+    # A copy of the old session is resumed, so that every arm that resumes it
+    # finds it as it was left. Velra stays out of the arms that do not use it.
+    old = ["--resume", source["session_id"], "--fork-session"]
+    off = {"VELRA_DISABLE": "1"}
+    plans = {"pickup": (ours, [f"/pickup {go}"], None),
+             "fresh": ([], [go], off),
+             "reopen": (old, [go], off),
+             "summary": (old, ["/compact", go], off)}
     for i, arm in enumerate(ARMS):
         if i:
-            shutil.rmtree(live)
-            shutil.copytree(saved, live, symlinks=True)
+            shutil.rmtree(tree)
+            shutil.copytree(saved, tree, symlinks=True)
         args, turns, extra = plans[arm]
 
         def next_turn(n, turns=turns):
             if n < len(turns):
                 return turns[n]
-            if n - len(turns) >= NUDGES or look(tree, manifest)["target_exit"] == 0:
+            if n - len(turns) >= NUDGES or look(task, tree)["finished"]:
                 return None
             return NUDGE
 
         run = session(arm, args, next_turn, extra)
-        final = look(tree, manifest)
         stream = out / f"{arm}.jsonl"
         reqs = requests(stream)
-        judged = metrics.final_correctness(types.SimpleNamespace(
-            final_state=final, actions=parse.parse_stream(stream)["actions"]),
-            manifest)
-        row = {**run, **cost(run, reqs), "requests": len(reqs),
-               "nudges": max(0, len(run["marks"]) - len(turns)),
-               "finished": final["target_exit"] == 0,
-               "correct": judged["correct"], "checks": judged["checks"],
-               "reread_tokens": reread(reqs), "final_state": final}
         text = stream.read_text(encoding="utf-8", errors="replace")
-        if arm == "pickup":
-            row["handoff_seen"] = "<VELRA_PICKUP" in text
-        # Whether a resumed process starts its cost figure at zero is not
-        # documented. One that starts at the old session's total does not.
-        before = source["marks"][-1]["total_cost_usd"]
+        # A resumed process goes on from the old session's total (seen with
+        # 2.1.358). One that starts at zero reports less than that.
+        total = source["marks"][-1]["total_cost_usd"]
         first = run["marks"][0]["total_cost_usd"] if run["marks"] else None
-        row["cost_carried_over"] = bool(
-            args and before and first is not None and first >= before)
-        record["arms"][arm] = row
+        resumed = arm in ("reopen", "summary") and None not in (total, first)
+        before = total if resumed and first >= total else 0.0
+        record["arms"][arm] = {
+            **run, **cost(run, reqs, before), **look(task, tree), "requests": len(reqs),
+            "nudges": max(0, len(run["marks"]) - len(turns)),
+            "reread_tokens": reread(reqs),
+            "handoff_seen": "<VELRA_PICKUP" in text,
+            # The old conversation is on this disk. An arm that went looking
+            # for it was not the arm it is meant to be.
+            "read_transcripts": opened_transcripts(stream),
+            "cost_before": before}
         write_json(out / "replicate.json", record)
     return record
+
+
+def opened_transcripts(stream: pathlib.Path) -> bool:
+    for e in read_jsonl(stream):
+        message = e.get("message") if e.get("type") == "assistant" else None
+        for block in (message or {}).get("content") or []:
+            if isinstance(block, dict) and block.get("type") == "tool_use" \
+                    and ".claude/projects" in json.dumps(block.get("input")):
+                return True
+    return False
 
 
 # ------------------------------------------------------------------- verdict
@@ -378,12 +448,14 @@ def problem(r: dict) -> str | None:
             return f"{arm} did not run"
         if a["cut_off"]:
             return f"{arm} was cut off in the middle of a turn"
+        if any(m["is_error"] for m in a["marks"]):
+            return f"{arm} ended in an error"
         if a["usd"] is None or a["cold_usd"] is None:
             return f"{arm} reported no cost"
-        if a["cost_carried_over"]:
-            return f"{arm}'s cost includes the old session's"
-    if not r["arms"]["pickup"]["handoff_seen"]:
-        return "the pickup arm received no handoff"
+        if a["read_transcripts"]:
+            return f"{arm} read the old session's transcript"
+        if a["handoff_seen"] != (arm == "pickup"):
+            return f"{arm} received " + ("a" if a["handoff_seen"] else "no") + " handoff"
     return None
 
 
@@ -391,19 +463,19 @@ def verdict(rows: list[dict]) -> dict:
     """The plan's targets against what was measured. Losses are kept."""
     good = [r for r in rows if problem(r) is None]
     out = {"replicates": len(rows), "compared": len(good),
-           "left_out": [{"scenario": r["scenario"], "seed": r["seed"],
+           "left_out": [{"task": r["task"], "seed": r["seed"],
                          "why": problem(r)} for r in rows if problem(r)],
            "targets": {}}
     if not good:
         out["result"] = "UNDECIDED"
         return out
     for basis in ("usd", "cold_usd"):
-        for other in ("reopen", "summary"):
+        for other in ARMS[1:]:
             out[f"saving_{basis}_against_{other}"] = [
                 round(1 - r["arms"]["pickup"][basis] / r["arms"][other][basis], 4)
                 if r["arms"][other][basis] else None for r in good]
-    out["correct"] = {a: sum(r["arms"][a]["correct"] for r in good) for a in ARMS}
-    out["finished"] = {a: sum(r["arms"][a]["finished"] for r in good) for a in ARMS}
+    for what in ("finished", "correct"):
+        out[what] = {a: sum(r["arms"][a][what] for r in good) for a in ARMS}
     out["reread_tokens"] = [r["arms"]["pickup"]["reread_tokens"] for r in good]
     savings = [s for s in out["saving_cold_usd_against_reopen"] if s is not None]
     out["targets"] = {
@@ -421,29 +493,30 @@ def verdict(rows: list[dict]) -> dict:
 
 def report(rows: list[dict], v: dict) -> str:
     money = lambda x: "not reported" if x is None else f"${x:.2f}"  # noqa: E731
+    yes = lambda x: "yes" if x else "no"  # noqa: E731
     lines = [f"# Continuation benchmark: {v['result']}", "",
              f"{v['compared']} of {v['replicates']} replicates compared. "
              f"Fewer than {MIN_REPLICATES} decide nothing.", "",
-             "| Scenario | Seed | Old session | Arm | Cost | Cost, cache expired "
-             "| Finished | Correct | Re-read | Requests |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+             "| Task | Seed | Old session | Arm | Cost | Cost, cache expired "
+             "| Finished | Kept the rule | Correct | Re-read | Requests | Seconds |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         for arm in ARMS:
             a = r["arms"].get(arm)
             if a:
                 lines.append(
-                    f"| {r['scenario']} | {r['seed']} "
+                    f"| {r['task']} | {r['seed']} "
                     f"| {r['source_context_tokens'] // 1000}K | {arm} "
                     f"| {money(a['usd'])} | {money(a['cold_usd'])} "
-                    f"| {'yes' if a['finished'] else 'no'} "
-                    f"| {'yes' if a['correct'] else 'no'} "
-                    f"| {a['reread_tokens'] // 1000}K | {a['requests']} |")
+                    f"| {yes(a['finished'])} | {yes(a['kept_the_rule'])} "
+                    f"| {yes(a['correct'])} | {a['reread_tokens'] / 1000:.1f}K "
+                    f"| {a['requests']} | {a['wall_seconds']:.0f} |")
     lines += ["", "## Targets", ""]
     lines += [f"- {'met' if ok else 'MISSED'}: {name.replace('_', ' ')}"
               for name, ok in v["targets"].items()] or ["- nothing to compare"]
     if v["left_out"]:
         lines += ["", "## Left out", ""]
-        lines += [f"- {x['scenario']} seed {x['seed']}: {x['why']}"
+        lines += [f"- {x['task']} seed {x['seed']}: {x['why']}"
                   for x in v["left_out"]]
     lines += ["", "\"Cost, cache expired\" is calculated: what the first request "
               "read from the cache, charged as written. claude-mem and "
@@ -470,14 +543,17 @@ def find_claude(explicit: str | None) -> pathlib.Path | None:
 
 
 def readiness(claude, velra) -> list[str]:
-    """What stands in the way of a live run. Starts no Claude process."""
+    """What stands in the way of a live run. Asks no model anything."""
     out = []
     if claude is None or not claude.is_file():
         out.append("no Claude Code binary: pass --claude")
+    elif not any(os.environ.get(k) for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")):
+        status = subprocess.run([str(claude), "auth", "status"],
+                                capture_output=True, text=True)
+        if '"loggedIn": true' not in status.stdout:
+            out.append("Claude Code is not logged in: run `claude`")
     if not velra.is_file():
         out.append(f"no {velra}: cargo build --release")
-    if not any(os.environ.get(k) for k in AUTH):
-        out.append(f"no login for a separate configuration: set {' or '.join(AUTH)}")
     if subprocess.run([sys.executable, "-m", "pytest", "--version"],
                       capture_output=True).returncode:
         out.append(f"{sys.executable} has no pytest, which scores the runs")
@@ -491,60 +567,93 @@ def main() -> int:
     mode.add_argument("--check", action="store_true",
                       help="say what a live run needs; spends nothing")
     mode.add_argument("--live", action="store_true")
-    ap.add_argument("--results-root", type=pathlib.Path)
-    ap.add_argument("--replicates", type=int, default=3)
-    ap.add_argument("--scenario", action="append", choices=scenarios.DEFAULT_ORDER)
+    ap.add_argument("--results", type=pathlib.Path,
+                    help="a run that stopped goes on where it stopped")
+    ap.add_argument("--replicates", type=int, default=3, help="for each task")
+    ap.add_argument("--task", action="append", choices=list(tasks.TASKS))
     ap.add_argument("--model", default="sonnet")
-    ap.add_argument("--context", type=int, default=250_000,
+    ap.add_argument("--context", type=int, default=160_000,
                     help="tokens of logs in the tree for the old session to read")
     ap.add_argument("--budget", type=float, default=10.0,
                     help="most one session may spend, in US dollars")
     ap.add_argument("--timeout", type=float, default=45 * 60,
                     help="most one session may take, in seconds")
+    ap.add_argument("--parallel", type=int, default=1,
+                    help="replicates at the same time; the arms of one never are")
     ap.add_argument("--claude")
-    ap.add_argument("--velra")
+    ap.add_argument("--velra", type=pathlib.Path, default=REPO_ROOT / "target"
+                    / "release" / ("velra.exe" if os.name == "nt" else "velra"))
     args = ap.parse_args()
-    claude = find_claude(args.claude)
-    velra = live_trial.velra_binary(args.velra)
-    names = args.scenario or [scenarios.DEFAULT_ORDER[0]]
-    sessions = len(names) * args.replicates * (1 + len(ARMS))
+    claude, velra = find_claude(args.claude), args.velra.resolve()
+    plan = [(n, seed) for seed in range(args.replicates)
+            for n in args.task or list(tasks.TASKS)[:1]]
     missing = readiness(claude, velra)
-    print(f"claude: {claude}\nvelra:  {velra}\n"
-          f"{sessions} sessions, at most ${sessions * args.budget:.0f} in all")
+    sessions = len(plan) * (1 + len(ARMS))
+    print(f"claude: {claude}\nvelra:  {velra}\n{sessions} sessions, at most "
+          f"${sessions * args.budget:.0f} in all")
     for m in missing:
         print(f"  needs: {m}")
     if args.check:
         print("ready" if not missing else "not ready")
         return 1 if missing else 0
-    safety.require_live(safety.MODE_LIVE, live_flag=args.live)
-    if missing or args.results_root is None:
-        raise SystemExit("not ready" if missing else "--results-root is required")
-    root = args.results_root.resolve()
-    runroot.assert_writable(root, "results root")
-    if root.exists() and any(root.iterdir()):
-        raise SystemExit(f"{root} is not empty; results are never overwritten")
+    if os.environ.get(LIVE_ENV) != "1":
+        raise SystemExit(f"--live also needs {LIVE_ENV}=1: it uses up a plan's "
+                         "allowance or costs money")
+    if missing or args.results is None:
+        raise SystemExit("not ready" if missing else "--results is required")
+    root = args.results.resolve()
     root.mkdir(parents=True, exist_ok=True)
-    write_json(root / "run.json", {
-        "started": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "script_sha256": hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest(),
-        "repository": live_trial.repo_provenance(), "arms": ARMS,
-        "scenarios": names, "replicates": args.replicates, "model": args.model,
-        "context": args.context, "budget": args.budget,
-        "targets": {"saving": TARGET_SAVING, "reread": TARGET_REREAD,
-                    "min_replicates": MIN_REPLICATES}})
-    rows = []
-    for name in names:
-        for seed in range(args.replicates):
-            rows.append(replicate(
-                root / f"{name}-{seed}", name, claude=claude, velra=velra,
-                model=args.model, context=args.context, budget=args.budget,
-                timeout_s=args.timeout, seed=seed))
-            v = verdict(rows)
-            write_json(root / "verdict.json", v)
-            (root / "report.md").write_text(report(rows, v), encoding="utf-8")
-            print(f"{name} seed {seed}: {problem(rows[-1]) or 'compared'}")
-    print(f"\n{v['result']}: {root / 'report.md'}")
-    return 0
+    git = lambda *a: tasks.run(["git", *a], REPO_ROOT).stdout.strip()  # noqa: E731
+    now = {"scripts_sha256": hashlib.sha256(b"".join(
+               (HERE / f).read_bytes() for f in ("run.py", "tasks.py"))).hexdigest(),
+           "velra_sha256": hashlib.sha256(velra.read_bytes()).hexdigest(),
+           "claude_version": tasks.run([claude, "--version"], REPO_ROOT).stdout.strip(),
+           "commit": git("rev-parse", "HEAD"), "plan": plan, "model": args.model,
+           "context": args.context, "budget": args.budget, "arms": ARMS}
+    now = json.loads(json.dumps(now))
+    run_file = root / "run.json"
+    if run_file.exists():
+        then = json.loads(run_file.read_text(encoding="utf-8"))
+        moved = [k for k in now if k not in ("plan", "commit") and then.get(k) != now[k]]
+        if moved:
+            raise SystemExit(f"{root} was started with another {', '.join(moved)}; "
+                             "use a new directory")
+    else:
+        started = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        write_json(run_file, {"started": started, **now})
+
+    def one(item):
+        name, seed = item
+        out = root / f"{name}-{seed}"
+        done = out / "replicate.json"
+        if done.exists():
+            r = json.loads(done.read_text(encoding="utf-8"))
+            if set(r["arms"]) == set(ARMS) or r.get("invalid"):
+                return r
+        return replicate(out, name, claude=claude, velra=velra, model=args.model,
+                         context=args.context, budget=args.budget,
+                         timeout_s=args.timeout, seed=seed)
+
+    rows, stopped = [], None
+    with concurrent.futures.ThreadPoolExecutor(max(1, args.parallel)) as pool:
+        jobs = [pool.submit(one, item) for item in plan]
+        for job in jobs:
+            try:
+                rows.append(job.result())
+            except UsageLimit as e:
+                stopped = str(e)
+                for j in jobs:
+                    j.cancel()
+            except concurrent.futures.CancelledError:
+                pass
+    v = verdict(rows)
+    write_json(root / "verdict.json", v)
+    text = report(rows, v)
+    (root / "report.md").write_text(text, encoding="utf-8")
+    print(text)
+    if stopped:
+        print(f"Stopped: {stopped}\nRun the same command again to go on.")
+    return 0 if not stopped else 3
 
 
 if __name__ == "__main__":

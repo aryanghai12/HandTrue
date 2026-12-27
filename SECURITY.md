@@ -13,7 +13,7 @@ does not. It makes no general claim that Velra is "secure".
 - [What is captured from a session](#what-is-captured-from-a-session)
 - [Transcripts](#transcripts)
 - [Redaction](#redaction)
-- [Staged capsules and cross-session exposure](#staged-capsules-and-cross-session-exposure)
+- [What crosses from one session to another](#what-crosses-from-one-session-to-another)
 - [Paths, processes and settings](#paths-processes-and-settings)
 - [Diagnostics](#diagnostics)
 - [Fail-open design](#fail-open-design)
@@ -41,10 +41,9 @@ the default permissions of your user profile; Velra sets no ACLs of its own.
 |---|---|
 | `velra.db` (+ `-wal`, `-shm`) | the redacted event log and derived task state (SQLite) |
 | `spool/` | redacted events written while the database was busy |
-| `staged/<workspace_id>/capsule.<gen>.json` | a capsule staged by `velra restore`, until delivered or 7 days old |
 | `logs/errors.log`, `logs/debug.log` | internal errors and refusals; per-hook timing only with `VELRA_LOG=debug` |
 | `backups/` | copies of your Claude Code settings file, taken before each edit |
-| `state.json`, `options.json`, `config.toml`, `disabled` | what `enable` did; which parts are off; your settings; the kill switch |
+| `state.json`, `options.json`, `disabled` | what `enable` did; which parts are off; the kill switch |
 | `state-files/` | which repositories hold a state file |
 | `velra.db.corrupt-*` | a database moved aside because SQLite reported it corrupt |
 
@@ -73,33 +72,22 @@ Per hook event, redacted and then size-capped (a whole event is at most
 - **the agent's plan and task list** (item texts, up to 200 characters each);
 - **the end of each turn**: up to 1 KiB of the agent's last message, for what
   it says is done and comes next;
-- **lifecycle facts**: session start and end, compaction triggers;
-- **Claude Code's compaction summary**, when `PostCompact` supplies one:
-  redacted, capped at 32 KiB, stored for diagnostics. It is text a model
-  wrote about your conversation. No capsule is built from it.
+- **lifecycle facts**: session start and end.
 
 Velra does not store whole files (only hashes), does not record the
 assistant's other replies or its reasoning, and does not call any model.
 
 ## Transcripts
 
-Three read-only paths open Claude Code's transcripts under
-`~/.claude/projects/`:
-
-- `velra restore` reads the first 256 KiB of each transcript in the current
-  workspace to label sessions in its picker;
-- `velra inspect --trace` searches the chosen session's transcript to
-  report whether a string ever appeared in it;
-- the held message (`velra set held-message`) reads the last 1 MiB for how
-  large the conversation was and when it last had an answer. `/pickup` reads
-  the first 256 KiB of each listed session for its title.
-
-Nothing read from a transcript is stored, and no capsule is built from one.
+Velra reads Claude Code's transcripts in two places and stores nothing from
+them: up to 256 KiB from the start of a listed session's transcript, for its
+title, and the last 1 MiB of the current one, to see whether a returning
+session is large and cold.
 
 ## Redaction
 
 Every string is redacted before it is written anywhere, the spool
-included, and a staged capsule is redacted again before it is written.
+included.
 Matches become `[REDACTED:<kind>]`. The detectors (`crates/velra-core/src/redact.rs`):
 
 | Kind | Matches |
@@ -122,34 +110,22 @@ contents is stored or rendered: `.env`, `.env.*`, `*.pem`, `*.key`,
 `.ssh/` or `.aws/`.
 
 Tests plant secrets in prompts, commands, output and file edits, and check
-that none reaches the database, the spool, a capsule or any printed output
+that none reaches the database, the spool, a handoff or any printed output
 (`security::a_planted_secret_reaches_no_persisted_or_printed_surface`,
-`j1_secrets_never_reach_the_database_or_the_capsule`).
+`j1_secrets_never_reach_the_database_or_the_handoff`).
 
-## Staged capsules and cross-session exposure
+## What crosses from one session to another
 
-`velra restore` copies the rendered, redacted capsule of a session **you
-name** into `$VELRA_HOME/staged/<workspace_id>/`. The next new Claude Code
-session in the **same workspace** receives it as context.
-
-- A capsule quotes your prompts (the objective, the constraints you
-  stated) and names file paths and test ids. Anything you typed into a
-  prompt in the source session can reach the next session in that
-  workspace.
-- It is never written inside the repository, so `git add -A` cannot reach
-  it.
-- At delivery it is checked: content hash, owning workspace, format
-  version, age (7 days) and size. A file that fails any check is refused.
-  A staged file that was edited or copied between workspaces is therefore
-  not delivered.
-- `velra restore --clear` discards it. Automatic delivery never crosses
-  sessions; only this explicit path does.
+Only a `/pickup` (or `velra pickup`) you ask for hands one session's work to
+another, and only within the same workspace. The handoff quotes your prompts
+and rules and names files and tests, so anything you typed in the earlier
+session can reach the new one. It is redacted again before it is printed.
 
 ## Paths, processes and settings
 
 - **Workspace identity** is derived from the canonical path, so symlinks,
   case and separator differences cannot make one directory two workspaces,
-  or deliver one workspace's capsule into another.
+  or hand one workspace's work to another.
 - **Claude Code detection** runs `claude --version` only from absolute
   directories on `PATH`, never from the current directory, so a `claude`
   checked into a repository is not executed. It is stopped after 3
@@ -160,18 +136,17 @@ session in the **same workspace** receives it as context.
 - **Settings edits** preserve comments, key order and a byte order mark,
   take a backup first, and replace the file atomically. `velra disable`
   restores it byte for byte when Velra's hooks were the only ones added.
-- **Atomic writes** (settings, backups, staged capsules, spool files) use a
+- **Atomic writes** (settings, backups, the state file, spool files) use a
   temp file in the same directory, fsync and rename.
 
 ## Diagnostics
 
 `logs/errors.log` is always on and records errors and refusals, with file
 paths and session ids. `logs/debug.log` exists only with `VELRA_LOG=debug`
-and records per-hook timing and delivery events. Every log line is
+and records per-hook timing. Every log line is
 redacted before it is written (D124). Log lines are meant for identifiers,
 paths, errors and timings, not prompt text, but an error or panic message
-can quote a value it was handling. `velra inspect` and
-`velra restore --dry-run` print capsule text, which quotes your prompts.
+can quote a value it was handling. `velra pickup` prints your prompts.
 Review any of these before you paste them into a bug report.
 
 ## Fail-open design
@@ -185,11 +160,11 @@ something*, recorded in `errors.log`, never as a visible failure.
 ## Residual risks
 
 - **Redaction is pattern matching.** A secret in an unusual format can pass
-  through into the database, a capsule, or a restored session. If you work
+  through into the database or a handoff. If you work
   with such secrets, run that session with `VELRA_DISABLE=1`.
 - **Prompts travel.** Whatever you type into a prompt can be carried into
-  the next session in that workspace by a restore.
-- **Local access.** The database and staged capsules are plain files. Anyone
+  a later session in that workspace by a pickup.
+- **Local access.** The database is a plain file. Anyone
   who can read your user account's files can read them. Velra does not
   encrypt at rest.
 - **Windows permissions** follow your profile's defaults, not an explicit
@@ -205,7 +180,6 @@ something*, recorded in `errors.log`, never as a visible failure.
 ```sh
 VELRA_DISABLE=1 claude       # one session, no database access at all
 touch ~/.velra/disabled      # every session, until you delete the file
-velra restore --clear        # discard a staged capsule for this workspace
 velra disable                # remove the hooks from Claude Code settings
 velra disable --purge        # also delete ~/.velra, keeping backups/
 rm -rf ~/.velra              # delete everything, backups included
@@ -214,4 +188,4 @@ rm -rf ~/.velra              # delete everything, backups included
 ## Supported versions
 
 Security fixes land on the latest release. At the time of writing that is
-0.1.x: the published 0.1.1, and 0.1.2 once it is released.
+0.1.2.
