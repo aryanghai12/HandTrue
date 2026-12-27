@@ -170,7 +170,7 @@ fi
 say ""
 say "✓ velra ${INSTALLED_VERSION} installed to $BIN_DIR/velra"
 if [ "$RUN_ENABLE" = "1" ]; then
-  say "Next: keep coding — run \`velra inspect\` any time."
+  say "Next: keep coding, and type /pickup in a new session to continue."
 else
   say "Next: velra enable"
 fi

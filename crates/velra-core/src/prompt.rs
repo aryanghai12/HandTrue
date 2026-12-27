@@ -13,7 +13,7 @@
 //! * finished background tasks arrive as a prompt consisting of nothing but a
 //!   `<task-notification>` block;
 //! * a subagent's report arrives the same way, as `<agent-message from="…">`
-//!   (six of 288 prompts on one machine, one of them quoted in a capsule as
+//!   (six of 288 prompts on one machine, one of them quoted in a handoff as
 //!   the user's latest message);
 //! * slash-command bookkeeping arrives as `<command-name>`, `<command-args>`,
 //!   `<local-command-stdout>` and friends.
@@ -50,7 +50,7 @@
 //! through [`for_storage`], which splits first and spends the byte budget on
 //! the user's text before any injected block, keeping blocks only whole. When
 //! the prompt fits, what is stored is the prompt as delivered with its parts
-//! redacted in place, so `velra inspect --trace` still finds an injected string
+//! redacted in place, so an injected string can still be found
 //! in the log and can say why it went no further.
 
 /// Who generated an injected block.
@@ -63,7 +63,7 @@ pub enum Origin {
     Harness,
     /// A record Velra itself produced (`<VELRA_WORKSPACE_STATE>`,
     /// `<VELRA_CONTINUATION>`), pasted or echoed back into a prompt. Treating it
-    /// as the user's objective would make the next capsule quote the last one.
+    /// as the user's objective would make the next handoff quote the last one.
     Velra,
 }
 
@@ -632,7 +632,7 @@ fn cut_forward(s: &str, at: usize) -> usize {
 }
 
 /// The user's text `t`, within `budget` bytes, keeping whole paragraphs in
-/// the order that matters for a continuation: the opening, the closing
+/// the order that matters for whoever continues: the opening, the closing
 /// request, the rest of the user's prose, then pasted material. A forced gap
 /// of `gap.1` unexamined bytes sits at byte `gap.0` of `t` (the scan bound).
 ///
@@ -967,7 +967,7 @@ fn left_out_identifiers(examined: &str, left_out: &[(usize, usize)], kept: &str)
 /// The budget is spent in order of whose words they are:
 ///
 /// 1. the user's own text, redacted. When it does not fit, it is kept as a
-///    digest of whole paragraphs in the order a continuation needs them --
+///    digest of whole paragraphs in the order whoever continues needs them --
 ///    the opening (where `task:` and the first statement of the work are),
 ///    the closing request, the rest of the user's prose, then pasted output
 ///    and code -- in text order, each run left out replaced by an explicit

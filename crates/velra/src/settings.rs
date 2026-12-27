@@ -57,7 +57,7 @@ pub const REGISTRATIONS: &[Registration] = &[
     // Those rules are prefix matches, so they see `git restore src/a.py` but
     // not `cd "/path" && git restore src/a.py`, which is how an agent phrases
     // the same command whenever it needs a working directory first. A revert
-    // missed here has no `git_pre` snapshot, and the capsule then reports the
+    // missed here has no `git_pre` snapshot, and the record then has the
     // discard as "changed outside the agent" with no command text — observed
     // in the v0.1 benchmark. There is no rule syntax for "git anywhere in the
     // command line", so the filter moves into the binary: `pre-tool-use`

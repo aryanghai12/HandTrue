@@ -63,8 +63,8 @@ reported, or its own summary is in the output and says so. Anything else is
 
 `changes::since` walks the workspace and compares file times with the time of a
 check. A time says that a file was written, not that it is different. So after
-each batch of tools the reducer also remembers what every changed file holds,
-from the moment it last changed (`disk_versions`). A file that holds now what
+each batch of tools the reducer also remembers what every file holds, from the
+moment it last changed (`disk_versions`; hashes only). A file that holds now what
 it held when the check ran has not changed (D170).
 
 A walk that ran out of time says "not checked", never "no changes".
@@ -72,9 +72,9 @@ A walk that ran out of time says "not checked", never "no changes".
 ## The handoff
 
 `handoff::load` follows the chain of sessions that picked each other up (at
-most five) and merges them: the first goal, all rules, the newest run of each
-check, what is open and who says so, what was tried and reverted, and the lines
-to open first. `for_model` prints it within 2,500 estimated tokens, giving up
+most five) and merges them: the first goal and what the user said since, all
+rules, the newest run of each check, what is open and who says so, what was tried
+and reverted, and the lines to open first. `for_model` prints it within 2,500 estimated tokens, giving up
 detail before the goal, the rules and the evidence. `for_state_file` prints the
 same facts for the person.
 

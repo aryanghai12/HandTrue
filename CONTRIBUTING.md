@@ -16,7 +16,7 @@ never overstating what it does.
    path (`ci/check-no-network-deps.sh` enforces it), no telemetry, no model
    calls.
 4. **Record decisions.** Every resolved ambiguity or behavioural change gets
-   a numbered row in [`DECISIONS.md`](DECISIONS.md) (currently D1–D172),
+   a numbered row in [`DECISIONS.md`](DECISIONS.md) (currently D1–D173),
    with what was reproduced or measured to justify it.
 5. **Claims follow evidence.** Documentation says what the code does and
    what was measured, and nothing more. [docs/GUARANTEES.md](docs/GUARANTEES.md)

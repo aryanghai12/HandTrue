@@ -393,7 +393,7 @@ fn require_home(json: bool) -> Option<PathBuf> {
     }
 }
 
-/// `inspect` and `restore` without a database. Human output keeps its
+/// `pickup` without a database. Human output keeps its
 /// second line of advice; `--json` gets one error.
 fn no_database(json: bool, home: &Path) -> i32 {
     let message = format!(

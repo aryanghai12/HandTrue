@@ -112,7 +112,7 @@ try {
     Write-Host ''
     Write-Host "$([char]0x2713) velra $installedVersion installed to $binDir\velra.exe"
     if ($Enable) {
-        Write-Host 'Next: keep coding - run `velra inspect` any time.'
+        Write-Host 'Next: keep coding, and type /pickup in a new session to continue.'
     } else {
         Write-Host 'Next: velra enable'
     }

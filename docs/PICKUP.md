@@ -37,6 +37,15 @@ the first goal, the rules and the checks are carried along.
 `velra pickup` prints the same in a terminal. See
 [CLI](CLI.md#velra-pickup).
 
+The handoff holds:
+
+- the goal, and what you said after it, in your words and in order;
+- your rules, the prohibitions first;
+- what was checked, when, with what result, and what changed since;
+- what is open, and the agent's last finding, labelled as unchecked;
+- what was tried and reverted, through its edit tools or the shell;
+- the files and lines to open first.
+
 **Where "Open" comes from.** The first of these that exists: the agent's task
 list, its plan, your last request, its last message. The source is always
 shown, because none of them is a check.

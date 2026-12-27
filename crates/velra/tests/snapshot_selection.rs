@@ -1,7 +1,7 @@
 //! Snapshot selection under pressure (Phase 4 hardening).
 //!
 //! Given correct reduced state, does `snapshot::build` pick the state a
-//! continuation needs? Every fixture here is crowded on purpose -- several
+//! next session needs? Every fixture here is crowded on purpose -- several
 //! dead ends, noisy files, competing failures, more rules than slots -- because
 //! a selection rule that is only ever shown one candidate is not tested.
 //!
@@ -143,7 +143,7 @@ fn several_dead_ends_keep_their_own_evidence() {
 // ---------------------------------------------------------- 3. constraints
 
 /// More rules than slots, stated in order: four requirements first, then a
-/// prohibition in a later turn. The prohibition -- the rule a continuation can
+/// prohibition in a later turn. The prohibition -- the rule a session can
 /// break -- is kept; the carried rules stay in the order they were stated.
 #[test]
 fn a_later_prohibition_is_not_lost_to_earlier_requirements() {
@@ -387,7 +387,7 @@ const LONG_TASK: &str =
 /// The payment-retry session under pressure -- a read sweep through
 /// dependencies and unrelated modules, unrelated live edits, an auto-memory
 /// note written last, more rules, repeated failures -- keeps every piece of
-/// state the continuation needs, selected from the right evidence.
+/// state the next session needs, selected from the right evidence.
 #[test]
 fn the_payment_retry_state_survives_a_crowded_session() {
     let mut log = Log::new();

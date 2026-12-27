@@ -171,7 +171,7 @@ fn no_signal_can_be_farmed_past_its_cap() {
         snapshot::working_score(&stat("a", 0, 3)),
         snapshot::working_score(&stat("a", 0, 4_000))
     );
-    // And the whole range is bounded, so a capsule cannot be dominated by one
+    // And the whole range is bounded, so the list cannot be dominated by one
     // pathological row.
     assert_eq!(
         snapshot::working_score(&FileStat {

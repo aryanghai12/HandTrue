@@ -22,23 +22,6 @@ pub fn truncate_chars(s: &str, max: usize) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Keeps the last `max` chars of `s`, prefixing `...` when cut.
-pub fn truncate_chars_front(s: &str, max: usize) -> Cow<'_, str> {
-    if s.len() <= max {
-        return Cow::Borrowed(s);
-    }
-    let count = s.chars().count();
-    if count <= max {
-        return Cow::Borrowed(s);
-    }
-    if max <= 3 {
-        return Cow::Owned(s.chars().skip(count - max).collect());
-    }
-    let mut out = String::from("...");
-    out.extend(s.chars().skip(count - (max - 3)));
-    Cow::Owned(out)
-}
-
 /// Longest prefix of `s` that is at most `max_bytes` long.
 pub fn prefix_bytes(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
@@ -271,14 +254,10 @@ pub fn clean_terminal_output(s: &str) -> String {
     out
 }
 
-/// Estimated token count used for capsule budgets (§16.3).
+/// Estimated token count, which a handoff is budgeted with.
 ///
-/// A single characters-per-token ratio cannot serve this text. English prose
-/// runs near four characters per token, but the capsule is also deliberately
-/// dense — bracketed section tags, POSIX and Windows paths, a 26-character ULID
-/// and quoted code fragments — and those measure 2.07–2.16. The original
-/// `ceil(chars / 3.2)` therefore under-read real capsules by about a third, and
-/// the truncation ladder stopped while the block was still over budget.
+/// One characters-per-token ratio cannot serve this text. English prose runs
+/// near four characters per token; paths, tags and quoted code near two.
 ///
 /// This walks the string and charges per run the way a byte-pair tokenizer
 /// does: a word that follows a space absorbs about three letters per token; a
@@ -289,23 +268,11 @@ pub fn clean_terminal_output(s: &str) -> String {
 ///
 /// # Calibration
 ///
-/// `LEAD_DIV` was 4 until v0.1.2, on the strength of the two v0.1-format
-/// capsules in `tests/fixtures/tokenizer/`, where the walk over-reads by 3–6%.
-/// That calibration did not survive the format change. The v0.1.1 capsule opens
-/// with a ~340-character prose paragraph, and against the eight capsules Claude
-/// Code actually received during the v0.1.1 efficacy benchmark the walk came in
-/// *below* the real cost every single time — by up to 7.9% of its own reading,
-/// which is why one delivered capsule cost 804 tokens against an 800 ceiling.
-///
-/// Four letters per token is simply not what Claude's tokenizer charges for
-/// English; three is much closer. At `LEAD_DIV = 3` the walk reads at or above
-/// the real count on all ten measured capsules, old format and new, and
-/// over-reads by at most 13.6%. That over-read is content the capsule declines
-/// to carry, and it is the right side to be wrong on.
-///
-/// `crates/velra/tests/capsule.rs::estimator_is_above_real_tokenizer_counts`
-/// holds this against every measured fixture. Re-derive it whenever the capsule
-/// format changes; `bench/harness/measure_tokens.py` is what measures the gap.
+/// Against ten texts of this kind whose real cost was measured
+/// (`tests/fixtures/tokenizer/`), the walk reads at or above it on all of them
+/// and over-reads by at most 13.6%. `tests/token_estimate.rs` holds it there.
+/// `LEAD_DIV` was once 4, which fitted path-heavy text and read up to 7.9%
+/// *below* the cost of prose.
 ///
 /// Deterministic and allocation-free: the same bytes always yield the same
 /// number on every platform.
@@ -410,7 +377,6 @@ mod tests {
     fn truncation_respects_char_boundaries() {
         assert_eq!(truncate_chars("héllo wörld", 8), "héllo...");
         assert_eq!(truncate_chars("short", 10), "short");
-        assert_eq!(truncate_chars_front("abcdefghij", 6), "...hij");
         assert_eq!(prefix_bytes("héllo", 2), "h");
         assert_eq!(suffix_bytes("héllo", 4), "llo");
     }
@@ -447,11 +413,9 @@ mod tests {
     }
 
     #[test]
-    fn token_estimate_is_calibrated_to_the_capsule_format() {
-        // Two capsules measured with Anthropic's tokenizer during the v0.1
-        // benchmark, reduced to the shapes that made them dense: section tags,
-        // paths, a ULID and quoted code. The estimator must land above the
-        // measured count for this kind of text, never below it.
+    fn token_estimate_is_calibrated_to_dense_text() {
+        // Section tags, paths and quoted code measure 2.07 to 2.16 characters a
+        // token. The estimator must land above that cost, never below it.
         let dense = "[FILE_ACTIVITY] (OBSERVED)\n\
              - src/ledger/validation/invoice_number_gb.py | edited 0x, read 1x\n\
              - src/ledger/importers/ledger_ofx_v3.py | edited 0x, read 1x\n\
@@ -460,7 +424,7 @@ mod tests {
         let per_token = dense.len() as f64 / f64::from(estimate_tokens(dense));
         assert!(
             (1.6..=2.2).contains(&per_token),
-            "dense capsule text should estimate near 2.1 chars/token, got {per_token:.2}"
+            "dense text should estimate near 2.1 chars/token, got {per_token:.2}"
         );
 
         // Prose is charged more cheaply, but still conservatively: real English

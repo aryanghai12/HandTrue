@@ -2,11 +2,9 @@
 //!
 //! # Why this is one function and not two
 //!
-//! `workspace_id` is the key the staged capsule is filed under. `velra
-//! restore` computes it to decide where to *write*, and the `SessionStart`
-//! hook computes it to decide where to *read*. If those two computations ever
-//! disagree, restore does not fail loudly — it silently never delivers, which
-//! is the worst possible failure for this feature.
+//! The hook files a session under its workspace, and `velra pickup` looks for
+//! sessions there. If the two disagreed, nothing would fail loudly: the work
+//! would just not be listed.
 //!
 //! Before this module the two lived apart: `hook.rs::project_root` and
 //! `cli.rs::workspace_for_cwd`. Their tails were identical, character for
@@ -17,7 +15,7 @@
 //!
 //! Both now call [`resolve`], so agreement is a property of there being one
 //! implementation rather than of two implementations being kept in step.
-//! `hook_and_cli_agree_on_workspace_identity` asserts it anyway.
+//! `tests/workspace_identity.rs` asserts it anyway.
 //!
 //! One case the shared mapping cannot settle alone: Claude Code started in a
 //! repository's *subdirectory* sets `CLAUDE_PROJECT_DIR` to it, and a terminal
@@ -105,8 +103,8 @@ pub fn resolve(cwd: Option<&str>) -> (String, String) {
 /// (`CLAUDE_PROJECT_DIR`). A terminal has no such variable, and [`resolve`]
 /// falls back to the repository root, so a session started in a repository's
 /// subdirectory -- a package of a monorepo -- was recorded under one id and
-/// `velra restore` run in that same directory looked under another: it listed
-/// the root's sessions, or none, and a capsule it staged was never delivered.
+/// a command run in that same directory looked under another: it listed the
+/// root's sessions, or none.
 /// The ledger knows which directories sessions were started in, and the
 /// nearest one is the one the user is in.
 ///
@@ -145,7 +143,7 @@ mod tests {
     use super::*;
 
     /// Two directories that are the same directory reached by different
-    /// spellings must hash the same, because the staged capsule of one has to
+    /// spellings must hash the same, because the sessions of one have to
     /// be findable from the other.
     #[test]
     fn the_same_directory_always_gets_the_same_id() {
@@ -165,7 +163,7 @@ mod tests {
     }
 
     /// A subdirectory of a repository resolves to the repository, so running
-    /// `velra restore` from `src/` stages where `SessionStart` will look.
+    /// `velra pickup` from `src/` looks where the hook files its sessions.
     #[test]
     fn a_subdirectory_resolves_to_the_repository_root() {
         let dir = tempfile::tempdir().unwrap();

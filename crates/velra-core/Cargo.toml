@@ -7,7 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Velra core: event log, reducer, continuation state machine and capsule renderer."
+description = "Velra core: the event log, the reducer, and the evidence a handoff is built from."
 
 [lib]
 path = "src/lib.rs"

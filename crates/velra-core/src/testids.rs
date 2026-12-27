@@ -4,7 +4,7 @@
 //! A command's outcome belongs to the *command*. What a session continues from
 //! is usually a *test*: `tests/test_reconcile.py::test_march_window_totals`,
 //! not "`pytest -q` failed". Before this module the ledger kept test names only
-//! as lines of a failure excerpt, so they reached the capsule only while the
+//! as lines of a failure excerpt, so they were handed over only while the
 //! renderer could afford excerpt lines, and a test that failed and was then
 //! fixed vanished entirely once a newer run of the same command failed on
 //! something else. The v0.1.2 Token-Burn qualification lost the target test of
@@ -309,7 +309,7 @@ fn norm_selector(p: &str) -> String {
 /// whose positionals are name filters — a substring of it. A selection flag
 /// counts only when its value appears in the identifier. When coverage cannot
 /// be read off the command line the test simply keeps its last observed state,
-/// which the capsule labels with the time it was observed.
+/// which is shown with the time it was observed.
 pub fn run_covers(run: &TestRun, runner: &str, id: &str) -> bool {
     if run.runner != runner {
         return false;

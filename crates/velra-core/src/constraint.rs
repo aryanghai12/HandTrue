@@ -12,7 +12,7 @@
 //! It does not paraphrase, summarise, rank by importance, decide whether a
 //! constraint is still in force, or promote a preference to a rule. Every one
 //! of those would be an assertion the event log does not support, and the
-//! capsule would then be telling the next agent something nobody said. A
+//! handoff would then be telling the next agent something nobody said. A
 //! quoted sentence with its cue and its turn number is the whole claim.
 //!
 //! # Time-scoped sentences are not constraints
@@ -132,7 +132,7 @@ pub struct Extracted {
 
 /// Most rules (non-rejection constraints) per prompt. A prompt that trips the
 /// cue list a dozen times is prose, not a specification, and carrying all of
-/// it would crowd the capsule out of everything else it has to say.
+/// it would crowd out everything else a handoff has to say.
 pub const MAX_PER_PROMPT: usize = 3;
 
 /// Most rejections per prompt, counted apart from the rules: a rejected

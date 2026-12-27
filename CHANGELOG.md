@@ -22,6 +22,10 @@ Run `velra enable` once after upgrading. Until then the parts below stay off.
   and where that came from, what was tried and reverted, and the lines to open
   first, in at most 2,500 estimated tokens. `velra pickup` prints the same.
   (D156, D157, D158)
+- A handoff quotes what you said after your first request, in order, and the
+  agent's last finding, labelled as its unchecked word. (D173)
+- An attempt the agent made through the shell and then undid is listed under
+  "Tried and reverted", like one made with its edit tools. (D173)
 - **A line after each coding turn** that says what was checked and what
   changed since. It is shown to you and not sent to the model.
 - **`.velra/STATE.md`**, the same record for you to read, excluded from Git on

@@ -530,7 +530,7 @@ fn a_payload_with_a_byte_order_mark_or_crlf_is_recorded() {
 
 /// `--json` documents are ASCII, with every other character escaped, and
 /// mean the same. Reproduced before: PowerShell (7.6 and 5.1) decodes a
-/// program's output with the console code page, and `velra restore --list
+/// program's output with the console code page, and `velra pickup --list
 /// --json | ConvertFrom-Json` gave a `workspace_root` that was not the
 /// directory for a project named `proj é 日本`.
 #[test]

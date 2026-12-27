@@ -414,9 +414,9 @@ pub(crate) fn is_setup_only(sub: &str) -> bool {
 ///
 /// Agents habitually prefix a command with `cd "<absolute path>" &&`, and on
 /// Windows that is sixty or more characters of path before the first byte that
-/// says anything. The capsule quotes commands under a character cap and cuts
+/// says anything. A handoff quotes commands under a character cap and cuts
 /// from the right, so the raw line spends its whole allowance on the prefix:
-/// one v0.1 benchmark capsule reported its active failure as
+/// one v0.1 benchmark record reported its active failure as
 /// ``Command: cd "C:\Users\…\s2-velra-r2" && git restore...``, which names
 /// neither the test that failed nor the runner that ran it.
 ///

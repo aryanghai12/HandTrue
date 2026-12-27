@@ -28,7 +28,7 @@
 
 use crate::commands::{self, OutcomeInput};
 use crate::constraint;
-use crate::db::{self, DbError, Result};
+use crate::db::{self, Result};
 use crate::event::{EventRow, Payload};
 use crate::intent::{self, IntentAction};
 use crate::model::{
@@ -1237,9 +1237,4 @@ pub fn reduce_all(conn: &mut Connection, spool_dir: Option<&Path>) -> Result<Red
             ..Default::default()
         },
     )
-}
-
-/// Maps busy errors for callers that treat them as "try later".
-pub fn is_retryable(e: &DbError) -> bool {
-    matches!(e, DbError::Busy)
 }

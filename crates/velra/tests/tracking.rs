@@ -129,12 +129,11 @@ fn f5_reapplied_dead_ends_are_not_handed_over() {
     );
 }
 
-/// The defect that deleted `[REVERTED_EDITS]` from a real capsule, replayed offline.
+/// The defect that hid a reverted attempt from a real session, replayed offline.
 ///
 /// In `saturated-velra-r1` of the v0.1 benchmark the agent tried a rounding
-/// change, discarded it with `git restore`, and the capsule it received after
-/// `/compact` had no `[REVERTED_EDITS]` section at all — the most distinctive thing
-/// the product produces, silently gone. The dead end was in the database the
+/// change, discarded it with `git restore`, and what was carried over did not
+/// mention it at all. The dead end was in the database the
 /// whole time; it was filtered out on the way to the page, because
 /// `file_versions` held this exact sequence:
 ///

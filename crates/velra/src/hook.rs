@@ -127,22 +127,12 @@ fn stage_name(s: u8) -> &'static str {
     }
 }
 
-/// Held by a continuation delivery from just before its capsule is written
-/// until the delivery is committed or rolled back ([`Ctx::deliver`]). The
-/// watchdog takes it before leaving, so a deadline cannot end the process
-/// between the write and the commit: a capsule that reached stdout is one the
-/// ledger records as `ATTACHED`, and no later hook delivers it again as
-/// `PENDING` (DECISIONS D114). The wait it adds is one commit.
-static DELIVERING: Mutex<()> = Mutex::new(());
-
 fn start_watchdog(ms: u64, home: Option<PathBuf>, label: String) {
     let _ = std::thread::Builder::new()
         .name("velra-watchdog".into())
         .spawn(move || {
             std::thread::sleep(Duration::from_millis(ms));
-            // Wait for a delivery between its write and its commit, and for
-            // any in-flight write, then leave without further work.
-            let _delivering = DELIVERING.lock().unwrap_or_else(|e| e.into_inner());
+            // Wait for any in-flight write, then leave without further work.
             let _guard = EMITTED.lock().unwrap_or_else(|e| e.into_inner());
             let spooled = flush_pending();
             let at = STAGE.load(std::sync::atomic::Ordering::SeqCst);

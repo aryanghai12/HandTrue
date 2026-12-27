@@ -128,7 +128,7 @@ fn command_ref(conn: &Connection, id: i64) -> rusqlite::Result<Option<CommandRef
         .optional()
 }
 
-/// One `file_stats` row plus whether the capsule already names the file.
+/// One `file_stats` row plus what makes the file stand out.
 ///
 /// Public because the ranking derived from it is a documented, tested property
 /// of the ledger rather than a private detail of one query.
@@ -236,7 +236,7 @@ pub fn split_excerpt(excerpt: &str) -> (Option<String>, Option<String>) {
 ///
 /// Runs are replayed in order. A failing run sets every test its output names
 /// to failing; a passing run clears every tracked test it covers
-/// ([`testids::run_covers`]). The result is the one fact the capsule used to
+/// ([`testids::run_covers`]). The result is the one fact a list of failed commands would
 /// lose: which *tests* were failing, which of them the session got passing, and
 /// their exact identifiers — independent of which command happened to run last.
 ///
@@ -349,12 +349,10 @@ pub fn test_statuses(
 /// indices into `paths`, in the same order, at most `max`.
 ///
 /// Every distinct file gets a slot before any file gets a second one. The
-/// capsule's promise about dead ends is that a rejected route is not taken
+/// promise about dead ends is that a rejected route is not taken
 /// again, and a route is identified by the file it changed; a fourth retry of
 /// one file tells the next session less than a single revert of another file
-/// it has never heard of. Until v0.1.2 this was simply "the `max` most recent",
-/// so a file reverted four times in a row hid every earlier dead end while
-/// `dead_end_total` still counted it. Within that, recency decides.
+/// it has never heard of. Within that, recency decides.
 pub fn pick_dead_ends(paths: &[&str], max: usize) -> Vec<usize> {
     let mut chosen: Vec<usize> = Vec::new();
     for (i, p) in paths.iter().enumerate() {
