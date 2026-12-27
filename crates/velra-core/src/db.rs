@@ -359,7 +359,7 @@ impl Db {
     /// there.
     fn open_once_at(path: &Path, role: Role) -> Result<Option<Db>> {
         let before = file_id(path);
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
@@ -369,7 +369,7 @@ impl Db {
         // Before `migrate` turns on WAL: SQLite derives the -wal and -shm modes
         // from the database file, so tightening it here makes them private too.
         make_private(path);
-        set_busy_budget(&conn, role.busy_timeout())?;
+        set_busy_budget(&mut conn, role.busy_timeout())?;
         conn.execute_batch(
             "PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = OFF; \
              PRAGMA journal_size_limit = 67108864;",
@@ -385,7 +385,7 @@ impl Db {
             return Err(DbError::NewerSchema(version));
         }
         if version < SCHEMA_VERSION {
-            migrate(&conn, version, role)?;
+            migrate(&mut conn, version, role)?;
         }
         Ok(Some(Db {
             conn,
@@ -396,11 +396,11 @@ impl Db {
 
     /// Read-only open for diagnostics; never creates or migrates.
     pub fn open_readonly(path: &Path) -> Result<Db> {
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        set_busy_budget(&conn, Role::Cli.busy_timeout())?;
+        set_busy_budget(&mut conn, Role::Cli.busy_timeout())?;
         Ok(Db {
             conn,
             path: path.to_path_buf(),
@@ -418,7 +418,7 @@ impl Db {
 /// a 100 ms hook budget cost 171 ms of waiting, 50 ms cost 109 ms. This
 /// handler keeps the same schedule and counts the clock instead: it overruns
 /// by at most the one sleep in progress at the deadline.
-pub fn set_busy_budget(conn: &Connection, budget: Duration) -> rusqlite::Result<()> {
+pub fn set_busy_budget(conn: &mut Connection, budget: Duration) -> rusqlite::Result<()> {
     // A handler is a plain `fn`, so each budget in use has its own.
     let handler: fn(i32) -> bool = match budget.as_millis() {
         50 => busy::<50>,
@@ -532,7 +532,7 @@ pub fn journal_mode(conn: &Connection) -> rusqlite::Result<String> {
     conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))
 }
 
-fn migrate(conn: &Connection, from: i64, role: Role) -> Result<()> {
+fn migrate(conn: &mut Connection, from: i64, role: Role) -> Result<()> {
     // Hooks may migrate only if they get the lock within 200 ms (§10.5).
     if role.is_hook() {
         set_busy_budget(conn, Duration::from_millis(200))?;

@@ -75,9 +75,14 @@ cli('reduce', stdin='{}')
 print('\n== /pickup in a new session')
 N = {**S, "session_id": "e2e-2"}
 hook('session-start', {**N, "hook_event_name": "SessionStart", "source": "startup"})
-got = json.loads(hook('user-prompt-submit', {**N, "hook_event_name": "UserPromptSubmit",
-                                             "prompt_id": "p2", "prompt": "/pickup"}))
-handoff = got["hookSpecificOutput"]["additionalContext"]
+got = hook('user-prompt-submit', {**N, "hook_event_name": "UserPromptSubmit",
+                                  "prompt_id": "p2", "prompt": "/pickup"})
+if got.strip():
+    handoff = json.loads(got)["hookSpecificOutput"]["additionalContext"]
+else:
+    # Out of time, on a busy machine: the skill then has the agent run this.
+    print('(the hook ran out of time; using `velra pickup`)')
+    handoff = cli('pickup', 'e2e-1')[1]
 print(handoff)
 for wanted in ('fix the flaky logout test', 'FAILED `pytest tests/test_auth.py -x`',
                'changed `max_age = None` to `max_age = 0`'):

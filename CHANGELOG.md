@@ -58,6 +58,9 @@ Run `velra enable` once after upgrading. Until then the parts below stay off.
 
 ### Fixed
 
+- Dependencies with published advisories are updated: SQLite
+  (RUSTSEC-2026-0459), serde_json (RUSTSEC-2026-0649, -0650, -0659) and rustix
+  (RUSTSEC-2026-0486).
 - **An event could be lost when the database was busy and a hook ran out of
   time.** The hook let go of the event before its fallback file was written.
   (D174)

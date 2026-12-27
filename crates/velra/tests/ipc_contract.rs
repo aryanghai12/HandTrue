@@ -184,6 +184,32 @@ fn b3_delivery_json_matches_the_specified_shape() {
     assert_eq!(value.as_object().expect("object").len(), 1);
 }
 
+/// Input nested deeper than any stack, in every place a hook parses JSON. A
+/// stack overflow is not a panic: nothing catches it, and the hook would end
+/// with a signal in front of the user (RUSTSEC-2026-0650).
+#[test]
+fn b2_deeply_nested_input_never_breaks_the_contract() {
+    let env = Env::new();
+    let deep = |open: &str, close: &str| open.repeat(100_000) + "1" + &close.repeat(100_000);
+    for nested in [deep("[", "]"), deep("{\"a\":", "}")] {
+        for (event, tool) in [
+            ("post-tool-use", "TodoWrite"),
+            ("post-tool-use", "Bash"),
+            ("pre-tool-use", "Edit"),
+            ("user-prompt-submit", ""),
+        ] {
+            let raw = format!(
+                "{{\"session_id\":\"deep\",\"cwd\":{},\"tool_name\":\"{tool}\",\
+                 \"tool_input\":{nested},\"tool_response\":{nested},\"prompt\":{nested}}}",
+                json!(env.project.to_string_lossy())
+            );
+            let out = env.hook_raw(event, raw.as_bytes());
+            assert_eq!(out.code, 0, "{event} {tool}: {}", out.stderr);
+            out.assert_contract();
+        }
+    }
+}
+
 /// B4: an 8 MiB tool response is normalized down to the payload budget.
 ///
 /// Gated behind `fault-injection` because it depends on the harness watchdog

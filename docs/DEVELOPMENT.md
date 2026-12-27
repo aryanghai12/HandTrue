@@ -30,7 +30,8 @@ compiler: a build that only relinks succeeds, and a clean one fails with
 | `tests/fixtures/`, `tests/golden/` | recorded hook payloads and token counts; expected settings files |
 | `bench/continuation/` | the benchmark ([README](../bench/README.md)); `bench/latency.sh` measures what a hook costs |
 | `scripts/` | `smoke.py`, end to end against the release binary; `outcome_corpus.py`, which records test-runner outputs |
-| `ci/`, `install/`, `npm/velra/` | the no-network check; installers; the npm launcher |
+| `ci/` | checks: no network code, one version everywhere, documentation links, installers |
+| `install/`, `npm/velra/` | installers; the npm launcher |
 | `prompts doc/` | the first build specifications, which `§` numbers in `DECISIONS.md` refer to; historical |
 
 ## Building
@@ -81,6 +82,9 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo build --release -p velra && python scripts/smoke.py
 python -m pytest bench/tests -q        # -n auto with pytest-xdist
+python ci/test_install.py              # installers and npm launcher, with the release binary
+node --test npm/velra/test/launcher.test.js
+python ci/versions.py && python ci/check_docs.py
 ```
 
 | Suite | Covers |
@@ -92,6 +96,11 @@ python -m pytest bench/tests -q        # -n auto with pytest-xdist
 | `tracking`, `revert_provenance`, `snapshot_selection`, `retention` | reverts and who made them; which facts are selected |
 | `security`, `settings_edit`, `platform`, `workspace_identity`, `cli_contract` | redaction; the settings file byte for byte; paths; `--json` |
 | `adversarial` | races, killed processes and property tests over all of it |
+
+CI runs all of this on every pull request and every commit on `main`, and once
+a week, with an audit of the dependencies. The fuzz runs weekly. `CI ok` is the
+one result that stands for all of them. A release tag runs it again before
+anything is published.
 
 `--all-features` turns on `fault-injection`: seams (`VELRA_TEST_*`) that stall
 or kill a hook at a chosen point. A release binary ignores them. Tests of the

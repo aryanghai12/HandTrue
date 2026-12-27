@@ -41,8 +41,8 @@ with `pytest`.
 Run what is listed under [Tests](docs/DEVELOPMENT.md#tests). All of it is
 offline and spends nothing.
 
-CI also runs an MSRV job, an IPC fuzz job, the no-network dependency check
-and the hook latency budgets (reported, not gating).
+CI runs all of it, and the oldest supported Rust, the no-network check, an audit
+of the dependencies and the hook latency budgets (reported, not gating).
 
 ## Making a change
 
