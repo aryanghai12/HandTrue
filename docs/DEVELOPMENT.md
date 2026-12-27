@@ -96,7 +96,16 @@ python -m pytest bench/tests -q        # -n auto with pytest-xdist
 `--all-features` turns on `fault-injection`: seams (`VELRA_TEST_*`) that stall
 or kill a hook at a chosen point. A release binary ignores them. Tests of the
 250 ms deadline can fail on a machine under heavy load; run the one again
-alone.
+alone. If it fails again, or an event is missing, treat it as a bug: that is how
+D174 was found.
+
+Seen to fail on Windows under load, and not reproduced since. Keep the full log
+if one appears:
+
+| Test, in `adversarial` | What was seen |
+|---|---|
+| `hook_processes_meeting_a_corrupt_database_lose_nothing` | `BrokenPipe` writing a child's input |
+| `a_hanging_shim_neither_holds_velras_output_nor_outlives_it` | a grandchild outlived the command |
 
 ## Release build and version metadata
 

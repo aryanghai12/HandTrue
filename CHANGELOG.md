@@ -58,6 +58,9 @@ Run `velra enable` once after upgrading. Until then the parts below stay off.
 
 ### Fixed
 
+- **An event could be lost when the database was busy and a hook ran out of
+  time.** The hook let go of the event before its fallback file was written.
+  (D174)
 - **A file written again with the same content no longer counts as changed.**
   After a branch switch or a merge, every check used to read "changed since".
   (D170)
