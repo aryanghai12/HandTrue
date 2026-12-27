@@ -15,8 +15,8 @@
 use crate::hash;
 use ignore::{WalkBuilder, WalkState};
 use rusqlite::{params, Connection};
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -59,6 +59,26 @@ impl Changes {
             .map(|f| f.path.as_str())
             .collect();
         (known || !found.is_empty()).then_some(found)
+    }
+
+    /// Adds the files that are gone since `since_ms` (see [`look`]).
+    pub fn add_gone(
+        &mut self,
+        conn: &Connection,
+        project_id: &str,
+        root: &Path,
+        deadline: Option<Instant>,
+    ) -> rusqlite::Result<()> {
+        if !root.is_dir() {
+            return Ok(());
+        }
+        match gone(conn, project_id, root, self.since_ms, deadline)? {
+            Some(files) => self.files.extend(files.into_iter().map(|(f, _)| f)),
+            None => self.complete = false,
+        }
+        self.files.sort_by(|a, b| a.path.cmp(&b.path));
+        self.files.dedup_by(|a, b| a.path == b.path);
+        Ok(())
     }
 
     /// The part of a wider look that is about what changed after `since_ms`.
@@ -122,6 +142,70 @@ pub fn changed_ms(meta: &std::fs::Metadata) -> i64 {
         // time.
         modified.max(ms(meta.created()))
     }
+}
+
+/// What changed under `root` after `since_ms`: the files that are there
+/// ([`since`]), and those HandTrue has seen there and that are gone.
+pub fn look(
+    conn: &Connection,
+    project_id: &str,
+    root: &Path,
+    since_ms: i64,
+    deadline: Option<Instant>,
+) -> rusqlite::Result<Changes> {
+    let mut seen = since(root, since_ms, deadline);
+    seen.add_gone(conn, project_id, root, deadline)?;
+    Ok(seen)
+}
+
+/// The files of [`remember`] that are gone since `since_ms`, and whether that
+/// is on record. A deleted file has no time of its own; its directory's last
+/// change is the latest it can have been, and what is recorded the first time
+/// it is missed. `None` when `deadline` passed first (DECISIONS D178).
+fn gone(
+    conn: &Connection,
+    project_id: &str,
+    root: &Path,
+    since_ms: i64,
+    deadline: Option<Instant>,
+) -> rusqlite::Result<Option<Vec<(Changed, bool)>>> {
+    let known: Vec<(String, i64, String)> = conn
+        .prepare_cached(
+            "SELECT path, MAX(changed_ms), content_hash FROM disk_versions \
+             WHERE project_id = ?1 GROUP BY path",
+        )?
+        .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    // One look per directory: only in one that changed can a file be gone.
+    let mut changed: HashMap<PathBuf, i64> = HashMap::new();
+    let mut out = Vec::new();
+    for (path, at, hash) in known {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return Ok(None);
+        }
+        let recorded = hash == hash::ABSENT;
+        let file = root.join(&path);
+        let at = if recorded {
+            at
+        } else {
+            let dir = file.parent().unwrap_or(root).to_path_buf();
+            let dir_ms = *changed.entry(dir).or_insert_with_key(|dir| {
+                // A directory that is gone too: the nearest one that is not.
+                dir.ancestors()
+                    .find_map(|d| std::fs::metadata(d).ok())
+                    .map_or(0, |m| ms(m.modified()))
+            });
+            dir_ms.max(at + 1)
+        };
+        let missing = || {
+            std::fs::symlink_metadata(&file)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        };
+        if at > since_ms && missing() {
+            out.push((Changed { path, ms: at }, recorded));
+        }
+    }
+    Ok(Some(out))
 }
 
 /// The files under `root` that changed after `since_ms`. Files Git ignores are
@@ -198,7 +282,8 @@ fn walk(root: &Path, since_ms: i64, max: usize, deadline: Option<Instant>) -> Ch
 const VERSIONS_MAX: i64 = 20;
 
 /// Remembers what each file of `seen` holds, from the moment it last changed;
-/// the latest changes first. Returns how many were new.
+/// the latest changes first; and which files are gone. Returns how many were
+/// new.
 ///
 /// A file's time says that it was written, not that it is different: switching
 /// a branch and back, or `git restore`, gives a file a new time and the
@@ -236,6 +321,13 @@ pub fn remember(
             new.push((f, hash));
         }
     }
+    let missed = gone(conn, project_id, root, i64::MIN, deadline)?.unwrap_or_default();
+    new.extend(
+        missed
+            .iter()
+            .filter(|(_, recorded)| !recorded)
+            .map(|(f, _)| (f, hash::ABSENT.to_string())),
+    );
     if new.is_empty() {
         return Ok(0);
     }
@@ -354,6 +446,46 @@ mod tests {
         write(root, "b.py");
         let seen = since(root, 0, None);
         assert_eq!(remember(&db.conn, "p", root, &seen, Some(past)).unwrap(), 0);
+    }
+
+    /// A deleted file leaves nothing for a walk to find. It is missed by what
+    /// was remembered, in a directory that is gone as well, and from then on
+    /// keeps the time it was first missed (D178).
+    #[test]
+    fn a_deleted_file_is_a_change() {
+        let d = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&home.path().join("v.db"), crate::db::Role::Cli).unwrap();
+        let root = d.path();
+        for f in ["a.py", "pkg/b.py", "pkg/c.py"] {
+            write(root, f);
+        }
+        let remember = || remember(&db.conn, "p", root, &all(root, None), None).unwrap();
+        assert_eq!(remember(), 3);
+        let t = tick();
+        let after = |t: i64| {
+            let seen = look(&db.conn, "p", root, t, None).unwrap();
+            let paths = seen.after(t).map(|f| f.join(" "));
+            paths
+        };
+        assert_eq!(after(t).as_deref(), Some(""));
+        std::fs::remove_dir_all(root.join("pkg")).unwrap();
+        assert_eq!(after(t).as_deref(), Some("pkg/b.py pkg/c.py"));
+        assert_eq!(remember(), 2);
+        assert_eq!(remember(), 0, "already known");
+        let later = tick();
+        // Something else in the same directory does not delete it again.
+        write(root, "new.py");
+        assert_eq!(after(t).as_deref(), Some("new.py pkg/b.py pkg/c.py"));
+        assert_eq!(after(later).as_deref(), Some("new.py"));
+        write(root, "pkg/b.py");
+        assert_eq!(after(later).as_deref(), Some("new.py pkg/b.py"));
+        // Not known in time is not "nothing".
+        let past = Some(Instant::now() - Duration::from_millis(1));
+        assert_eq!(
+            look(&db.conn, "p", root, later, past).unwrap().after(later),
+            None
+        );
     }
 
     #[test]

@@ -280,6 +280,9 @@ pub struct Db {
     pub path: PathBuf,
     /// Set when a corrupt file was rotated aside during open.
     pub rotated_corrupt: Option<PathBuf>,
+    /// [`in_use_lock`]. After `conn`: fields drop in order, and the database
+    /// is closed before it stops being in use.
+    _in_use: Option<std::fs::File>,
 }
 
 /// Drops the group and world bits from a file that already exists.
@@ -314,30 +317,69 @@ impl Db {
     /// there -- the fresh database another had just created and written to
     /// (reproduced on Linux, DECISIONS D137).
     ///
-    /// Every open holds the same lock shared, so that nobody has the old file
-    /// open while it is moved and replaced (D176).
+    /// Every open database holds the same lock shared until it is closed, so
+    /// that nobody has the old file open while it is replaced (D176).
     pub fn open(path: &Path, role: Role) -> Result<Db> {
-        let opened = {
-            let _opening = opening_lock(path, role.busy_timeout())?;
-            Self::open_once(path, role)
-        };
-        match opened {
-            Err(DbError::Sqlite(e)) if is_corrupt(&e) => {
-                let _lock = rotation_lock(path, role.busy_timeout())?;
-                match Self::open_once(path, role) {
-                    Err(DbError::Sqlite(e)) if is_corrupt(&e) => {}
-                    // Rotated and recreated by another process meanwhile.
-                    other => return other,
+        let deadline = Instant::now() + role.busy_timeout();
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let mut rotated = None;
+        loop {
+            let in_use = in_use_lock(path, left())?;
+            match Self::open_once(path, role) {
+                Err(DbError::Sqlite(e)) if is_corrupt(&e) => {}
+                Err(e) => return Err(e),
+                Ok(mut db) => {
+                    db.rotated_corrupt = rotated;
+                    db._in_use = in_use;
+                    return Ok(db);
                 }
-                let rotated = rotate_corrupt(path)?;
-                // Still under the lock, so a process that saw the old file
-                // finds this one when it looks again.
-                let mut db = Self::open_once(path, role)?;
-                db.rotated_corrupt = Some(rotated);
-                Ok(db)
             }
-            other => other,
+            drop(in_use);
+            // In turns: whoever gets the lock replaces the file, and the
+            // others find the new one when they look again.
+            match rotation_lock(path, left().min(Duration::from_millis(20))) {
+                Ok(_lock) => rotated = Self::replace(path, role, |_| false)?.or(rotated),
+                Err(DbError::Busy) if !left().is_zero() => {}
+                Err(e) => return Err(e),
+            }
         }
+    }
+
+    /// Replaces a database that opens and is damaged further in, which only
+    /// the work done with it can tell: `damaged` does that work again, once
+    /// nobody else has the file open. The caller has closed its own. Returns
+    /// where the damaged file was moved, or `None` when it was sound after all
+    /// (D177).
+    pub fn replace_damaged(
+        path: &Path,
+        role: Role,
+        damaged: impl FnOnce(&mut Db) -> bool,
+    ) -> Result<Option<PathBuf>> {
+        let _lock = rotation_lock(path, role.busy_timeout())?;
+        Self::replace(path, role, damaged)
+    }
+
+    /// Under [`rotation_lock`]: moves the file at `path` aside when it is
+    /// corrupt, or `damaged` says so, and creates a new one in its place.
+    fn replace(
+        path: &Path,
+        role: Role,
+        damaged: impl FnOnce(&mut Db) -> bool,
+    ) -> Result<Option<PathBuf>> {
+        match Self::open_once(path, role) {
+            Err(DbError::Sqlite(e)) if is_corrupt(&e) => {}
+            Err(e) => return Err(e),
+            Ok(mut db) => {
+                if !damaged(&mut db) {
+                    return Ok(None);
+                }
+            }
+        }
+        let rotated = rotate_corrupt(path)?;
+        // Still under the lock, so a process that saw the old file finds this
+        // one when it looks again.
+        Self::open_once(path, role)?;
+        Ok(Some(rotated))
     }
 
     /// [`open_once_at`], again when the file at `path` was replaced while it
@@ -398,6 +440,7 @@ impl Db {
             conn,
             path: path.to_path_buf(),
             rotated_corrupt: None,
+            _in_use: None,
         }))
     }
 
@@ -451,6 +494,7 @@ impl Db {
             conn,
             path: path.to_path_buf(),
             rotated_corrupt: None,
+            _in_use: None,
         })
     }
 }
@@ -642,14 +686,14 @@ fn rotation_lock(path: &Path, budget: Duration) -> Result<std::fs::File> {
     Ok(file)
 }
 
-/// The same lock, shared, for the time a database is being opened. SQLite
-/// finds a `-wal` and `-shm` by name, so a connection that still had the old
-/// file open during a rotation joined the *new* database's journal, and the
-/// lock SQLite relies on there is not seen between threads of one process.
+/// The same lock, shared, for as long as a database is open. SQLite finds a
+/// `-wal` and `-shm` by name, so a connection that still had the old file open
+/// during a rotation joined the *new* database's journal, and the lock SQLite
+/// relies on there is not seen between threads of one process.
 ///
 /// `None` where there can be no lock file (a read-only home, no directory
 /// yet): the open itself then says what is wrong.
-fn opening_lock(path: &Path, budget: Duration) -> Result<Option<std::fs::File>> {
+fn in_use_lock(path: &Path, budget: Duration) -> Result<Option<std::fs::File>> {
     let Ok(file) = lock_file(path) else {
         return Ok(None);
     };
@@ -714,6 +758,16 @@ pub fn rotate_corrupt(path: &Path) -> Result<PathBuf> {
     }
     std::fs::rename(path, &target)?;
     Ok(target)
+}
+
+/// What SQLite finds wrong with the structure of the database, if anything.
+pub fn damage(conn: &Connection) -> Option<String> {
+    match conn.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0)) {
+        Ok(s) if s == "ok" => None,
+        Ok(s) => Some(s.replace('\n', " ")),
+        Err(e) if is_busy(&e) => None,
+        Err(e) => Some(e.to_string()),
+    }
 }
 
 /// Current reducer cursor.

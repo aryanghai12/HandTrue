@@ -532,6 +532,51 @@ fn a_file_written_again_with_the_same_content_has_not_changed() {
     assert!(!text.contains("changed since: src/a.py"), "{text}");
 }
 
+/// A file nobody edited in the session, deleted after the check: no walk finds
+/// it, and the line said "no changes since" (D178).
+#[test]
+fn a_file_deleted_after_a_check_is_a_change_since() {
+    let mut a = Agent::new();
+    for f in ["src/a.py", "src/helpers.py", "tests/test_a.py"] {
+        a.env.write_file(f, "x = 1\n");
+    }
+    tick();
+    a.session(A);
+    a.prompt("make x two in src/a.py");
+    a.edit("src/a.py", "x = 1", "x = 2");
+    a.passes("pytest -q", "12 passed in 0.4s");
+    let said = a.stop("x is two.");
+    has(&said.to_string(), &["passed", "no changes since"]);
+    a.batch();
+    tick();
+    a.prompt("remove the helpers");
+    a.tool("Bash", json!({"command": "rm src/helpers.py"}), |env| {
+        std::fs::remove_file(env.project.join("src/helpers.py")).unwrap();
+        Ok(json!({"stdout": "", "stderr": "", "interrupted": false}))
+    });
+    let said = a.stop("Removed.");
+    has(
+        &said.to_string(),
+        &["helpers.py changed since, not re-checked"],
+    );
+    a.batch();
+    let text = a.pickup(B, "");
+    has(&text, &["changed since: src/helpers.py"]);
+
+    // A scratch file that came and went after the check is not a change.
+    let (_, before) = a.handtrue(&["pickup", A]);
+    tick();
+    a.env.write_file("src/scratch.py", "print()\n");
+    a.batch();
+    std::fs::remove_file(a.env.project.join("src/scratch.py")).unwrap();
+    a.batch();
+    let (_, after) = a.handtrue(&["pickup", A]);
+    assert!(
+        before.contains("src/helpers.py") && !after.contains("scratch"),
+        "{after}"
+    );
+}
+
 /// An agent edits through the shell as often as through its tools, and what
 /// the user said on the way is worth more than their last word (D173).
 #[test]

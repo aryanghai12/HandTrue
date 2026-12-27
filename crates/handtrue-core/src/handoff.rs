@@ -204,7 +204,12 @@ pub fn load(
     deadline: Option<Instant>,
 ) -> rusqlite::Result<Option<Handoff>> {
     let seen = match root(conn, session_id)? {
-        Some(root) => changes::since(&root, since_ms(conn, session_id)?, deadline),
+        Some(root) => {
+            let project: String = conn
+                .prepare_cached("SELECT project_id FROM sessions WHERE session_id = ?1")?
+                .query_row([session_id], |r| r.get(0))?;
+            changes::look(conn, &project, &root, since_ms(conn, session_id)?, deadline)?
+        }
         None => Changes::unknown(),
     };
     load_seen(conn, session_id, now_ms, tz, &seen)
@@ -1251,7 +1256,7 @@ pub fn entries(
     let root = reducer::project_root(conn, project_id)?.filter(|r| r.is_dir());
     let since = chosen.iter().map(|(s, _)| s.started_ms).min();
     let seen = match (&root, since) {
-        (Some(root), Some(since)) => changes::since(root, since, deadline),
+        (Some(root), Some(since)) => changes::look(conn, project_id, root, since, deadline)?,
         _ => Changes::unknown(),
     };
     let mut out = Vec::new();

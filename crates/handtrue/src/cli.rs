@@ -7,7 +7,7 @@ use crate::pickup::{self, Answer};
 use crate::settings;
 use crate::setup;
 use clap::{Parser, Subcommand};
-use handtrue_core::db::{Db, Role};
+use handtrue_core::db::{is_corrupt, Db, DbError, Role};
 use handtrue_core::reducer;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -435,7 +435,7 @@ fn cmd_set(feature: Option<&str>, value: Option<&str>, here: bool) -> i32 {
         return 1;
     };
     let loaded = Options::load(&home);
-    let conn = open_db_ro(&home);
+    let conn = open_db(&home);
     let (project_id, root) = workspace_for_cwd(conn.as_ref().map(|d| &d.conn));
     let Some(name) = feature else {
         let Some(options) = loaded else {
@@ -528,13 +528,20 @@ fn cmd_pickup(which: &str, list: bool, json: bool) -> i32 {
     let Some(home) = require_home(json) else {
         return 1;
     };
-    let Some(mut db) = open_db_ro(&home) else {
+    if !home::db_path(&home).exists() {
         return no_database(json, &home);
-    };
-    if let Err(e) = reducer::reduce_all(&mut db.conn, Some(&home::spool_dir(&home))) {
-        // To stderr: stdout is the handoff an agent reads.
-        remark(true, format!("Could not catch up the reducer: {e}"));
     }
+    // Remarks go to stderr: stdout is the handoff an agent reads.
+    let opened = Db::open(&home::db_path(&home), Role::Cli).and_then(|db| catch_up(&home, db));
+    let mut db = match opened {
+        Ok(db) => db,
+        Err(e) => {
+            return fail(
+                json,
+                format!("The database cannot be used: {e}. See `handtrue doctor`."),
+            )
+        }
+    };
     let now = handtrue_core::time::now_ms();
     let (project_id, root) = workspace_for_cwd(Some(&db.conn));
     // Set by Claude Code in the commands an agent runs.
@@ -745,7 +752,7 @@ fn cmd_enable(dry_run: bool) -> i32 {
             let cleaned = crate::legacy::clean_repositories();
             if let Some(old) = &moved {
                 println!(
-                    "{} Took over from Velra. Its record was copied from {}, which was left as it is.",
+                    "{} Took over from Velra. Its record was copied from {}, and the original is still there.",
                     ok_mark(),
                     old.display()
                 );
@@ -964,11 +971,39 @@ fn read_installed() -> Installed {
     }
 }
 
-fn open_db_ro(home: &Path) -> Option<Db> {
+fn open_db(home: &Path) -> Option<Db> {
     let path = home::db_path(home);
     path.exists()
         .then(|| Db::open(&path, Role::Cli).ok())
         .flatten()
+}
+
+/// Folds in what is recorded. A database that turns out to be damaged is moved
+/// aside, and what waits in the spool goes into the new one.
+fn catch_up(home: &Path, mut db: Db) -> Result<Db, DbError> {
+    let spool = home::spool_dir(home);
+    let corrupt = |db: &mut Db| matches!(reducer::reduce_all(&mut db.conn, Some(&spool)), Err(DbError::Sqlite(e)) if is_corrupt(&e));
+    if !corrupt(&mut db) {
+        // Again for the other errors, which are not worth a second path.
+        if let Err(e) = reducer::reduce_all(&mut db.conn, Some(&spool)) {
+            remark(true, format!("Could not catch up the reducer: {e}"));
+        }
+        return Ok(db);
+    }
+    drop(db);
+    let path = home::db_path(home);
+    if let Some(to) = Db::replace_damaged(&path, Role::Cli, corrupt)? {
+        remark(
+            true,
+            format!(
+                "The database was damaged. It was moved to {}, and a new one was started.",
+                to.display()
+            ),
+        );
+    }
+    let mut db = Db::open(&path, Role::Cli)?;
+    reducer::reduce_all(&mut db.conn, Some(&spool))?;
+    Ok(db)
 }
 
 fn cmd_status(json: bool) -> i32 {
@@ -992,7 +1027,7 @@ fn cmd_status(json: bool) -> i32 {
     // A database the hooks cannot use -- a newer schema, a migration that
     // cannot complete -- means every hook is a no-op that spools; status is
     // not healthy then, whatever the settings say (DECISIONS D118).
-    let (db, database_error) = if home::db_path(&home).exists() {
+    let (db, mut database_error) = if home::db_path(&home).exists() {
         match Db::open(&home::db_path(&home), Role::Cli) {
             Ok(db) => (Some(db), None),
             Err(e) => (None, Some(e.to_string())),
@@ -1004,20 +1039,18 @@ fn cmd_status(json: bool) -> i32 {
     let mut events = 0i64;
     let mut last_event_ms = 0i64;
     if let Some(db) = &db {
-        sessions = db
-            .conn
-            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
-            .unwrap_or(0);
-        events = db
-            .conn
-            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
-            .unwrap_or(0);
-        last_event_ms = db
-            .conn
-            .query_row("SELECT COALESCE(MAX(ts_ms), 0) FROM events", [], |r| {
-                r.get(0)
-            })
-            .unwrap_or(0);
+        let counts = db.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM sessions), COUNT(*), COALESCE(MAX(ts_ms), 0) FROM events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        );
+        match counts {
+            Ok(found) => (sessions, events, last_event_ms) = found,
+            Err(e) => database_error = Some(e.to_string()),
+        }
+        if let Some(what) = handtrue_core::db::damage(&db.conn) {
+            database_error = Some(format!("it is damaged: {what}"));
+        }
     }
     let db_size = std::fs::metadata(home::db_path(&home))
         .map(|m| m.len())
@@ -1079,7 +1112,7 @@ fn cmd_status(json: bool) -> i32 {
             db_size / 1024
         ),
         Some(e) => println!(
-            "{} Database:    {} will not open: {e}. Hooks record nothing until it does; see `handtrue doctor`.",
+            "{} Database:    {} cannot be used: {e}. Hooks keep their events aside until it can; see `handtrue doctor`.",
             fail_mark(),
             home::db_path(&home).display()
         ),
@@ -1289,6 +1322,11 @@ fn cmd_doctor(json: bool) -> i32 {
     if db_path.exists() {
         match Db::open(&db_path, Role::Cli) {
             Ok(db) => {
+                if let Some(what) = handtrue_core::db::damage(&db.conn) {
+                    checks.push(Check::Fail(format!(
+                        "database is damaged: {what} — `handtrue pickup --list` moves it aside and starts a new one"
+                    )));
+                }
                 let mode = handtrue_core::db::journal_mode(&db.conn).unwrap_or_default();
                 let version = handtrue_core::db::user_version(&db.conn).unwrap_or(-1);
                 if mode.eq_ignore_ascii_case("wal") {

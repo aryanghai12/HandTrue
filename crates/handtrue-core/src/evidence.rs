@@ -255,7 +255,8 @@ fn held_at(
     .optional()
 }
 
-/// Whether `path` is known to hold now what it held at `ts_ms`.
+/// Whether `path` is known to hold now what it held at `ts_ms`. A file that
+/// came later and is gone again counts: it was not there then either.
 pub fn holds_what_it_held(
     conn: &Connection,
     session_id: &str,
@@ -264,7 +265,8 @@ pub fn holds_what_it_held(
     ts_ms: i64,
 ) -> rusqlite::Result<bool> {
     let then = held_at(conn, session_id, path, ts_ms)?;
-    Ok(then.is_some_and(|then| hash::hash_file(&root.join(path)).0 == then))
+    let now = hash::hash_file(&root.join(path)).0;
+    Ok(then.map_or(now == hash::ABSENT, |then| now == then))
 }
 
 /// A file a command changed and that was then put back.
@@ -333,6 +335,9 @@ pub fn undone_through_the_shell(
     for versions in rows.chunk_by(|a, b| a.0 == b.0) {
         // The last return to an earlier content.
         let back = (2..versions.len()).rev().find_map(|j| {
+            if versions[j].2 == hash::ABSENT {
+                return None; // Gone again is not put back.
+            }
             let i = (0..j - 1).rev().find(|&i| versions[i].2 == versions[j].2)?;
             versions[i + 1..j]
                 .iter()
