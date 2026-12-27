@@ -580,6 +580,32 @@ fn an_attempt_through_the_shell_and_the_users_directions_are_handed_on() {
     assert!(!text.contains("Changed without the edit tools"), "{text}");
 }
 
+/// A branch switched and switched back, on a line that also ran something else,
+/// is not an attempt.
+#[test]
+fn a_branch_switched_in_passing_is_not_an_attempt() {
+    let mut a = Agent::new();
+    a.env.write_file("src/a.py", "one\n");
+    tick();
+    a.session(A);
+    a.prompt("see whether the suite is also red on main, then come back");
+    a.fails("pytest -q", "FAILED tests/test_a.py::test_a - x\n1 failed");
+    a.batch();
+    for (command, text) in [
+        ("git checkout main && pytest -q", "main\n"),
+        ("git checkout work && pytest -q", "one\n"),
+    ] {
+        tick();
+        a.tool("Bash", json!({"command": command}), |env| {
+            env.write_file("src/a.py", text);
+            Ok(json!({"stdout": "3 passed in 0.1s", "stderr": "", "interrupted": false}))
+        });
+        a.batch();
+    }
+    let text = a.pickup(B, "");
+    assert!(!text.contains("[TRIED AND REVERTED]"), "{text}");
+}
+
 /// A run nobody can read does not push a result off the list, and neither a lock
 /// file nor a requirement the goal already states takes a line.
 #[test]

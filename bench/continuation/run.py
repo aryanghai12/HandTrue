@@ -237,11 +237,18 @@ def units(usage: dict, read: float) -> float:
             + OUTPUT * tokens(usage, "output_tokens"))
 
 
-def cost(run: dict, reqs: list[dict], before: float = 0.0) -> dict:
+def compacted_tokens(stream: pathlib.Path) -> int:
+    """What a compaction had to read. It is paid for, and is in the reported
+    cost, but no request in the stream shows it."""
+    return sum(e.get("compact_metadata", {}).get("pre_tokens") or 0
+               for e in read_jsonl(stream) if e.get("subtype") == "compact_boundary")
+
+
+def cost(run: dict, reqs: list[dict], before: float = 0.0, compacted: int = 0) -> dict:
     """Measured and cold cost of a continuation; None where not reported.
-    `before` is what the figure stood at when the session was resumed."""
+    `before` is what the figure stood at when the session was resumed, and
+    `compacted` how many tokens the first turn compacted."""
     totals = [m["total_cost_usd"] for m in run["marks"]]
-    usages = [m["usage"] for m in run["marks"] if isinstance(m["usage"], dict)]
     known = totals and all(isinstance(t, (int, float)) for t in totals)
     # The figure counts up over the process.
     usd = float(totals[-1]) - before if known else None
@@ -249,9 +256,15 @@ def cost(run: dict, reqs: list[dict], before: float = 0.0) -> dict:
     read = read_price(reqs[0]["model"]) if reqs else None
     if usd is not None and read is not None:
         first = reqs[0]["usage"]
-        spent = sum(units(u, read) for u in usages)
-        extra = tokens(first, "cache_read_input_tokens") * (write_price(first) - read)
-        cold = usd * (spent + extra) / spent if spent else None
+        spent = sum(units(m["usage"], read) for m in run["marks"]
+                    if isinstance(m["usage"], dict))
+        # What the conversation cost apart from the compaction, per unit.
+        rest = totals[-1] - totals[0] if compacted else usd
+        # The compaction reads the old conversation, and leaves the cache warm
+        # for the request after it.
+        cached = compacted or tokens(first, "cache_read_input_tokens")
+        extra = cached * (write_price(first) - read)
+        cold = usd + extra * rest / spent if spent else None
     return {"usd": usd, "cold_usd": cold}
 
 
@@ -413,7 +426,8 @@ def _replicate(out: pathlib.Path, work: pathlib.Path, own: pathlib.Path,
         resumed = arm in ("reopen", "summary") and None not in (total, first)
         before = total if resumed and first >= total else 0.0
         record["arms"][arm] = {
-            **run, **cost(run, reqs, before), **look(task, tree), "requests": len(reqs),
+            **run, **cost(run, reqs, before, compacted_tokens(stream)),
+            **look(task, tree), "requests": len(reqs),
             "nudges": max(0, len(run["marks"]) - len(turns)),
             "reread_tokens": reread(reqs),
             "handoff_seen": "<VELRA_PICKUP" in text,
@@ -423,6 +437,35 @@ def _replicate(out: pathlib.Path, work: pathlib.Path, own: pathlib.Path,
             "cost_before": before}
         write_json(out / "replicate.json", record)
     return record
+
+
+def score(root: pathlib.Path) -> list[dict]:
+    """The replicates of a finished run, their costs worked out again from the
+    raw captures. Spends nothing."""
+    rows = []
+    for path in sorted(root.glob("*/replicate.json")):
+        r = json.loads(path.read_text(encoding="utf-8"))
+        for arm, a in r["arms"].items():
+            stream = path.with_name(f"{arm}.jsonl")
+            if stream.is_file():
+                a.update(cost(a, requests(stream), a["cost_before"],
+                              compacted_tokens(stream)))
+        write_json(path, r)
+        rows.append(r)
+    return rows
+
+
+def publish(root: pathlib.Path, rows: list[dict]) -> str:
+    v = {**verdict(rows), "scored_with_sha256": scripts_sha256()}
+    write_json(root / "verdict.json", v)
+    text = report(rows, v)
+    (root / "report.md").write_text(text, encoding="utf-8")
+    return text
+
+
+def scripts_sha256() -> str:
+    return hashlib.sha256(b"".join((HERE / f).read_bytes()
+                                   for f in ("run.py", "tasks.py"))).hexdigest()
 
 
 def opened_transcripts(stream: pathlib.Path) -> bool:
@@ -567,6 +610,8 @@ def main() -> int:
     mode.add_argument("--check", action="store_true",
                       help="say what a live run needs; spends nothing")
     mode.add_argument("--live", action="store_true")
+    mode.add_argument("--score", type=pathlib.Path, metavar="RESULTS",
+                      help="work out a finished run again; spends nothing")
     ap.add_argument("--results", type=pathlib.Path,
                     help="a run that stopped goes on where it stopped")
     ap.add_argument("--replicates", type=int, default=3, help="for each task")
@@ -584,6 +629,9 @@ def main() -> int:
     ap.add_argument("--velra", type=pathlib.Path, default=REPO_ROOT / "target"
                     / "release" / ("velra.exe" if os.name == "nt" else "velra"))
     args = ap.parse_args()
+    if args.score:
+        print(publish(args.score, score(args.score)))
+        return 0
     claude, velra = find_claude(args.claude), args.velra.resolve()
     plan = [(n, seed) for seed in range(args.replicates)
             for n in args.task or list(tasks.TASKS)[:1]]
@@ -604,8 +652,7 @@ def main() -> int:
     root = args.results.resolve()
     root.mkdir(parents=True, exist_ok=True)
     git = lambda *a: tasks.run(["git", *a], REPO_ROOT).stdout.strip()  # noqa: E731
-    now = {"scripts_sha256": hashlib.sha256(b"".join(
-               (HERE / f).read_bytes() for f in ("run.py", "tasks.py"))).hexdigest(),
+    now = {"scripts_sha256": scripts_sha256(),
            "velra_sha256": hashlib.sha256(velra.read_bytes()).hexdigest(),
            "claude_version": tasks.run([claude, "--version"], REPO_ROOT).stdout.strip(),
            "commit": git("rev-parse", "HEAD"), "plan": plan, "model": args.model,
@@ -646,11 +693,7 @@ def main() -> int:
                     j.cancel()
             except concurrent.futures.CancelledError:
                 pass
-    v = verdict(rows)
-    write_json(root / "verdict.json", v)
-    text = report(rows, v)
-    (root / "report.md").write_text(text, encoding="utf-8")
-    print(text)
+    print(publish(root, rows))
     if stopped:
         print(f"Stopped: {stopped}\nRun the same command again to go on.")
     return 0 if not stopped else 3

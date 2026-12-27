@@ -185,6 +185,32 @@ def test_the_cold_cost_follows_the_models_own_prices():
     assert cold("claude-haiku-5-5") is None and cold(None) is None
 
 
+def test_a_compaction_is_charged_for_what_it_read():
+    usage = {"input_tokens": 0, "cache_read_input_tokens": 10_000,
+             "cache_creation_input_tokens": 0, "output_tokens": 0}
+    none = dict(usage, cache_read_input_tokens=0)
+    # The first turn is the compaction: a cost, and no tokens.
+    run = {"marks": [{"total_cost_usd": 1.2, "usage": none},
+                     {"total_cost_usd": 1.3, "usage": usage}]}
+    got = bench.cost(run, [{"usage": usage, "model": "claude-sonnet-5-6"}],
+                     before=1.0, compacted=100_000)
+    assert got["usd"] == pytest.approx(0.3)
+    per_unit = 0.1 / (10_000 * 0.05)
+    assert got["cold_usd"] == pytest.approx(0.3 + 100_000 * (1.25 - 0.05) * per_unit)
+
+
+def test_a_finished_run_can_be_scored_again(go, tmp_path):
+    go()
+    path = tmp_path / "r" / "replicate.json"
+    r = json.loads(path.read_text())
+    want = r["arms"]["pickup"]["cold_usd"]
+    r["arms"]["pickup"]["cold_usd"] = 99
+    path.write_text(json.dumps(r))
+    again = bench.score(tmp_path)
+    assert again[0]["arms"]["pickup"]["cold_usd"] == pytest.approx(want)
+    assert "UNDECIDED" in bench.publish(tmp_path, again)
+
+
 def rows(pickup, reopen, *, correct=True, read=1_000):
     def arm(name, usd, ok):
         return {"usd": usd, "cold_usd": usd, "finished": True, "correct": ok,

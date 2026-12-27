@@ -276,6 +276,26 @@ pub struct Undone {
     pub back_ms: i64,
 }
 
+/// Whether a command line has Git replace files: a switched branch, a merge, a
+/// stash. What changed then is not something the agent tried.
+fn moves_the_tree(command: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "checkout",
+        "switch",
+        "merge",
+        "rebase",
+        "pull",
+        "stash",
+        "reset",
+        "cherry-pick",
+        "revert",
+    ];
+    shell::split_subcommands(command).iter().any(|sub| {
+        shell::parse_git(&shell::command_words(sub))
+            .is_some_and(|g| VERBS.contains(&g.sub.as_str()))
+    })
+}
+
 /// The attempts of one epoch that no edit tool shows: a file that a command
 /// changed and that later held again what it held before. An agent edits
 /// through the shell as often as through its tools. Only what is attributed to
@@ -323,7 +343,10 @@ pub fn undone_through_the_shell(
         let Some((kind, by)) = ran(versions[away].1)? else {
             continue;
         };
-        if kind == CommandKind::Git.as_str() {
+        if kind == CommandKind::Git.as_str()
+            || moves_the_tree(&by)
+            || snapshot::is_incidental(&versions[0].0)
+        {
             continue;
         }
         out.push(Undone {
