@@ -3,8 +3,8 @@
     cargo build --release -p velra && python scripts/smoke.py
 
 Drives the hook path exactly as Claude Code would - enable, a task with a
-failing test and an abandoned edit, the PreCompact barrier, the capsule
-coming back at SessionStart(compact), then status, doctor and disable. It
+failing test and an abandoned edit, `/pickup` in a new session, then status,
+doctor and disable. It
 touches nothing outside a temporary directory and never reads or writes the
 real Claude Code settings.
 
@@ -13,7 +13,7 @@ covers what only a real Claude Code session can show.
 """
 import io, json, os, shutil, subprocess, sys, tempfile
 
-# Velra's own output carries U+2713 and U+26A1. Windows still hands Python a
+# Velra's own output carries U+2713. Windows still hands Python a
 # cp1252 stdout by default, which raises UnicodeEncodeError on the first line
 # this script prints, so reconfigure rather than ask every caller to export
 # PYTHONUTF8=1.
@@ -72,22 +72,23 @@ hook('post-tool-use', {**S, "hook_event_name": "PostToolUse", "tool_name": "Edit
 hook('stop', {**S, "hook_event_name": "Stop"})
 cli('reduce', stdin='{}')
 
-print('\n== pre-compact (checkpoint barrier)')
-out = hook('pre-compact', {**S, "hook_event_name": "PreCompact", "trigger": "manual", "custom_instructions": None})
-print('stdout:', out.strip() or '(empty)')
+print('\n== /pickup in a new session')
+N = {**S, "session_id": "e2e-2"}
+hook('session-start', {**N, "hook_event_name": "SessionStart", "source": "startup"})
+got = json.loads(hook('user-prompt-submit', {**N, "hook_event_name": "UserPromptSubmit",
+                                             "prompt_id": "p2", "prompt": "/pickup"}))
+handoff = got["hookSpecificOutput"]["additionalContext"]
+print(handoff)
+for wanted in ('fix the flaky logout test', 'FAILED `pytest tests/test_auth.py -x`',
+               'changed `max_age = None` to `max_age = 0`'):
+    assert wanted in handoff, wanted
 
-print('\n== session-start(compact): the capsule comes back')
-capsule = json.loads(hook('session-start', {**S, "hook_event_name": "SessionStart", "source": "compact"}))
-capsule = capsule["hookSpecificOutput"]["additionalContext"]
-print(capsule)
-print('dead end recorded:', 'DEAD_ENDS' in capsule)
+print('\n== nothing is added that was not asked for')
+out = hook('user-prompt-submit', {**N, "hook_event_name": "UserPromptSubmit", "prompt_id": "p3", "prompt": "go on"})
+assert not out.strip(), out
 
-print('\n== replay: a second channel must not inject twice')
-out2 = hook('user-prompt-submit', {**S, "hook_event_name": "UserPromptSubmit", "prompt_id": "p2", "prompt": "continue"})
-print('second channel injected:', bool(out2.strip()))
-
-print('\n== inspect --section dead-ends'); print(cli('inspect', '--section', 'dead-ends')[1].strip())
 print('\n== status'); print(cli('status')[1].strip())
 print('\n== doctor'); code, out, _ = cli('doctor'); print(out.strip()); print('exit', code)
 print('\n== disable'); print(cli('disable', '--yes')[1].strip())
-print('\nsettings byte-identical after enable+disable:', 'YES' if io.open(settings, encoding='utf-8', newline='').read() == before else 'NO')
+assert io.open(settings, encoding='utf-8', newline='').read() == before, 'the settings file is not what it was'
+print('\nOK: the settings file is byte for byte what it was')

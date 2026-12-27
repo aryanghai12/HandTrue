@@ -1,27 +1,12 @@
 # Development
 
-How to build Velra, where things live, and how the release binary is
-produced. For the test suites see [TESTING.md](TESTING.md); for the rules a
-change has to follow see [CONTRIBUTING.md](../CONTRIBUTING.md).
-
-- [Toolchain](#toolchain)
-- [Repository layout](#repository-layout)
-- [Building](#building)
-- [Working on the hook path](#working-on-the-hook-path)
-- [Working on the capsule](#working-on-the-capsule)
-- [Benchmark tooling](#benchmark-tooling)
-- [Documentation assets](#documentation-assets)
-- [Release build and version metadata](#release-build-and-version-metadata)
-
----
-
 ## Toolchain
 
 | Need | Version | Why |
 |---|---|---|
 | Rust | 1.98 or newer (`rust-version` in `Cargo.toml`; CI checks it) | the workspace |
 | C compiler | any that `cc` finds | `rusqlite` builds SQLite from source (`bundled`) |
-| Python | 3.10 or newer, with `pytest` | benchmark harness tests, smoke test, replay |
+| Python | 3.10 or newer, with `pytest` | the benchmark and its tests, the smoke test |
 
 The repository pins no toolchain file. C toolchains per platform:
 
@@ -40,21 +25,13 @@ compiler: a build that only relinks succeeds, and a clean one fails with
 
 | Path | What |
 |---|---|
-| `crates/velra/` | the binary: hook runtime, CLI, restore picker, settings editing |
-| `crates/velra/tests/` | integration tests that drive the real binary ([TESTING.md](TESTING.md)) |
-| `crates/velra/examples/` | `seed` (bulk events for measurements), `budget_probe`, `token_calibration` |
-| `crates/velra-core/` | the logic, with no Claude Code I/O: ledger, reducer, snapshot, renderer, staging, continuation |
-| `tests/fixtures/claude-code/` | hook payloads recorded from Claude Code |
-| `tests/fixtures/tokenizer/`, `tests/golden/` | tokenizer calibration data; golden capsules and settings files |
-| `bench/tokenburn/` | the v0.1.2 benchmark harness, scoring pipeline and replay |
-| `bench/tests/` | Python tests for the harness, and re-scoring of the committed evidence |
-| `bench/results/` | benchmark evidence. Frozen trees are never edited ([README](../bench/results/README.md)) |
-| `bench/legacy/`, `bench/harness/` | archived v0.1 to v0.1.2-hardened benchmarks, still runnable; `bench/legacy/run.sh` also runs the hook latency budgets |
-| `scripts/` | `smoke.py` (end-to-end product pass), `diagnose_event_loss.py`, `doc_assets.py` |
-| `ci/` | `check-no-network-deps.sh` |
-| `install/`, `npm/velra/` | installers, Homebrew formula template, npm launcher |
-| `docs/` | user and contributor documentation ([index](README.md)) |
-| `prompts doc/` | the original build specifications that `DECISIONS.md` section numbers (`§…`) refer to; historical |
+| `crates/velra-core/` | the logic, with no Claude Code I/O |
+| `crates/velra/` | the binary; `tests/` drives it through real hook payloads; `examples/seed.rs` fills a database for measurements |
+| `tests/fixtures/`, `tests/golden/` | recorded hook payloads and token counts; expected settings files |
+| `bench/continuation/` | the benchmark ([README](../bench/README.md)); `bench/latency.sh` measures what a hook costs |
+| `scripts/` | `smoke.py`, end to end against the release binary; `outcome_corpus.py`, which records test-runner outputs |
+| `ci/`, `install/`, `npm/velra/` | the no-network check; installers; the npm launcher |
+| `prompts doc/` | the first build specifications, which `§` numbers in `DECISIONS.md` refer to; historical |
 
 ## Building
 
@@ -96,52 +73,30 @@ export VELRA_HOME=/tmp/velra-dev CLAUDE_CONFIG_DIR=/tmp/claude-dev
 - Fault seams (`VELRA_TEST_*` stalls, panics, watchdog overrides) exist only
   with `--features fault-injection`.
 
-## Working on the capsule
-
-- `render::render` is a pure function of a snapshot and a budget. A change
-  to it needs a property or golden test, and the ladder tests in
-  `capsule.rs`, `render_fidelity.rs` and `retention_priority.rs` must still
-  describe the behaviour.
-- `velra inspect --trace <marker>` shows the effect of a change on a real
-  session, layer by layer.
-- `cargo run --release -p velra --example budget_probe -- <velra_home> [session]`
-  sweeps the render budget against a real database and shows which
-  sections survive at each target.
-- `cargo run -p velra --example token_calibration -- tests/fixtures/tokenizer`
-  compares Velra's token estimate with recorded tokenizer counts; the
-  estimate must not read below the real cost on any fixture.
-
-## Benchmark tooling
-
-All of these are offline and spend nothing:
+## Tests
 
 ```bash
-python bench/tokenburn/run.py --selftest       # the scoring pipeline on 23 scripted cases
-python bench/tokenburn/run.py --preflight      # memory isolation and source-handoff checks
-python bench/tokenburn/run.py --dry-run --results-root <new dir>   # the full readiness gate
-python bench/tokenburn/replay.py --binary target/release/velra.exe --out <new dir>
-bash bench/legacy/run.sh                       # hook latency against a 100,000-event database
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+cargo build --release -p velra && python scripts/smoke.py
+python -m pytest bench/tests -q        # -n auto with pytest-xdist
 ```
 
-`replay.py` needs the raw captures of the live run, which are not
-committed ([Benchmark → Reproducibility](BENCHMARK.md#9-reproducibility)).
-Live runs cost money and refuse to start without `VELRA_ALLOW_LIVE_BENCHMARK=1`
-and `--live`, and from inside a Claude Code session. See
-[bench/README.md](../bench/README.md).
+| Suite | Covers |
+|---|---|
+| `pickup` | the product, end to end: handoffs, kills, the line, the state file, the held message, commits, install and removal |
+| `ipc_contract`, `fail_open` | what a hook may write, whatever its input; `--ignored` runs the long fuzz |
+| `storage`, `storage_faults`, `ordering` | no event lost or stored twice; migrations; the same tables whatever the arrival order |
+| `prompt_*`, `ledger` | what the user typed; which sentences are rules |
+| `tracking`, `revert_provenance`, `snapshot_selection`, `retention` | reverts and who made them; which facts are selected |
+| `security`, `settings_edit`, `platform`, `workspace_identity`, `cli_contract` | redaction; the settings file byte for byte; paths; `--json` |
+| `adversarial` | races, killed processes and property tests over all of it |
 
-## Documentation assets
-
-The benchmark charts in `docs/assets/v0.1.2/` are generated from committed
-evidence by one script:
-
-```bash
-python scripts/doc_assets.py
-```
-
-It reads only `bench/results/v0.1.2-requal/` and `bench/results/v0.1.2-final/`
-and rewrites only the chart files it owns. The two diagrams
-(`velra-pipeline.svg`, `restore-session-flow.svg`) are drawn by hand and
-describe `docs/ARCHITECTURE.md`; update them with it.
+`--all-features` turns on `fault-injection`: seams (`VELRA_TEST_*`) that stall
+or kill a hook at a chosen point. A release binary ignores them. Tests of the
+250 ms deadline can fail on a machine under heavy load; run the one again
+alone.
 
 ## Release build and version metadata
 
@@ -161,6 +116,5 @@ Published archives are built by `.github/workflows/release.yml` for six
 targets (Linux musl x64/arm64, macOS x64/arm64, Windows MSVC x64/arm64). The
 maintainer runbook is [RELEASING.md](RELEASING.md).
 
----
 
-[← README](../README.md) · [Testing](TESTING.md) · [Architecture](ARCHITECTURE.md) · [Contributing](../CONTRIBUTING.md)
+[← README](../README.md) · [Architecture](ARCHITECTURE.md) · [Contributing](../CONTRIBUTING.md)

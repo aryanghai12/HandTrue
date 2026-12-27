@@ -8,6 +8,20 @@ All notable changes to Velra are documented here. The format follows
 
 Run `velra enable` once after upgrading. Until then the parts below stay off.
 
+### Measured
+
+- Finishing a task by `/pickup` was as often correct as reopening the old session
+  (4 of 4) and cost 86% to 87% less once the cache had expired. A new session
+  without a handoff was correct 0 of 4 times.
+  ([docs/BENCHMARK.md](docs/BENCHMARK.md))
+
+### Removed
+
+- **`velra restore`, `velra inspect`, and the capsule Velra wrote back after a
+  compaction.** `/pickup` replaces them. The `PreCompact` and `PostCompact`
+  hooks and `config.toml` go with them, and the database moves to schema v4,
+  which 0.1.2 cannot open. (D169)
+
 ### Added
 
 - **`/pickup`: continue earlier work with evidence.** A new session receives
@@ -15,6 +29,10 @@ Run `velra enable` once after upgrading. Until then the parts below stay off.
   and where that came from, what was tried and reverted, and the lines to open
   first, in at most 2,500 estimated tokens. `velra pickup` prints the same.
   (D156, D157, D158)
+- A handoff quotes what you said after your first request, in order, and the
+  agent's last finding, labelled as its unchecked word. (D173)
+- An attempt the agent made through the shell and then undid is listed under
+  "Tried and reverted", like one made with its edit tools. (D173)
 - **A line after each coding turn** that says what was checked and what
   changed since. It is shown to you and not sent to the model.
 - **`.velra/STATE.md`**, the same record for you to read, excluded from Git on
@@ -40,6 +58,13 @@ Run `velra enable` once after upgrading. Until then the parts below stay off.
 
 ### Fixed
 
+- **A file written again with the same content no longer counts as changed.**
+  After a branch switch or a merge, every check used to read "changed since".
+  (D170)
+- Files are no longer listed as named by a failing check once it passes, and a
+  later session's full run clears an earlier session's failure. (D170)
+- The list of files to open first leaves out files that were only read once in
+  passing. Prohibitions come first among the rules. (D171)
 - **A test run is recorded as passed only when that was seen.** `pytest |
   tail`, `cargo test; echo done` and the like report the last command's
   status, and Velra stored such runs as passes, some of them real failures. A
@@ -120,7 +145,7 @@ afterwards.
   renders its operational state into a capsule of 740 estimated tokens by
   default, never more than 1,000, and stages it under
   `~/.velra/staged/<workspace_id>/`. `--list`, `--dry-run`, `--clear` and
-  `--json` make it scriptable. [docs/RESTORE.md](docs/RESTORE.md).
+  `--json` make it scriptable. [https://github.com/aryanghai12/Velra/blob/v0.1.2/docs/RESTORE.md](https://github.com/aryanghai12/Velra/blob/v0.1.2/docs/RESTORE.md).
 - **`SessionStart` delivery of a staged capsule.** The next new session in
   that workspace (source `startup`) claims it at most once and receives it
   as `additionalContext`, with a `systemMessage` naming the source session.
@@ -149,10 +174,10 @@ afterwards.
 - **Benchmark evidence.** A preregistered live requalification
   (`velra-tokenburn` v1.1.0), an offline replay of its source ledgers
   through the release binary, and hook latency on the release binary
-  ([docs/BENCHMARK.md](docs/BENCHMARK.md)); tools `bench/tokenburn/replay.py`,
+  ([docs/BENCHMARK.md](https://github.com/aryanghai12/Velra/blob/v0.1.2/docs/BENCHMARK.md)); tools `bench/tokenburn/replay.py`,
   `bench/legacy/spawn_floor.py`, `scripts/doc_assets.py`.
 - **Documentation**: new [GUARANTEES](docs/GUARANTEES.md),
-  [DEVELOPMENT](docs/DEVELOPMENT.md) and [TESTING](docs/TESTING.md) pages;
+  [DEVELOPMENT](docs/DEVELOPMENT.md) and [TESTING](https://github.com/aryanghai12/Velra/blob/v0.1.2/docs/TESTING.md) pages;
   every other active page rebuilt against the implementation.
 
 ### Changed
@@ -324,7 +349,7 @@ First release. One job: your task survives `/compact` in Claude Code.
 ### Fixed
 
 Five defects found by the empirical benchmark in
-[BENCHMARK_REPORT.md](BENCHMARK_REPORT.md), all of them in what reaches the
+[BENCHMARK_REPORT.md](https://github.com/aryanghai12/Velra/blob/v0.1.2/BENCHMARK_REPORT.md), all of them in what reaches the
 capsule rather than in how it is delivered. The benchmark's §15 has the detail.
 
 - **The capsule now fits its budget.** `estimate_tokens` assumed 3.2 characters

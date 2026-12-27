@@ -295,12 +295,7 @@ fn a7_older_claude_code_gets_shell_form_and_no_if_field() {
         !upgraded.contains("hook post-tool-use"),
         "the shell form is gone:\n{upgraded}"
     );
-    for role in [
-        "post-tool-use",
-        "post-tool-use-failure",
-        "session-start",
-        "pre-compact",
-    ] {
+    for role in ["post-tool-use", "post-tool-use-failure", "session-start"] {
         let needle = format!("\"{role}\"");
         assert_eq!(
             upgraded.matches(&needle).count(),
@@ -422,7 +417,7 @@ fn status_and_doctor_report_the_installation() {
     );
     // The count is handlers, not events: `Stop` alone carries two.
     assert!(
-        report.contains("13 hook handlers registered across 10 events"),
+        report.contains("11 hook handlers registered across 8 events"),
         "{report}"
     );
 

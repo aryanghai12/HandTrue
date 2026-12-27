@@ -1,0 +1,34 @@
+{
+  "started": "2026-12-27T06:32:42.891852+00:00",
+  "scripts_sha256": "fd2594639ea89c2dd371983a4c611ed3f8eeec0b5bdb66acc9e3a3299e911047",
+  "velra_sha256": "d9f592df532857cc3704e242b0f5137c6d54c6afa6e78e61b00a79cdca8a6947",
+  "claude_version": "2.1.358 (Claude Code)",
+  "commit": "ce296dfc9e0faa53db31194abe90cdb6e1c62504",
+  "plan": [
+    [
+      "retry",
+      0
+    ],
+    [
+      "window",
+      0
+    ],
+    [
+      "retry",
+      1
+    ],
+    [
+      "window",
+      1
+    ]
+  ],
+  "model": "sonnet",
+  "context": 160000,
+  "budget": 10.0,
+  "arms": [
+    "pickup",
+    "fresh",
+    "reopen",
+    "summary"
+  ]
+}

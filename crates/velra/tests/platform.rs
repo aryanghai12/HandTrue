@@ -238,14 +238,14 @@ fn every_spelling_of_a_directory_is_one_workspace() {
             .cmd()
             .env_remove("CLAUDE_PROJECT_DIR")
             .current_dir(dir)
-            .args(["restore", "--list", "--json"])
+            .args(["pickup", "--list", "--json"])
             .output()
             .expect("run velra");
         let v: Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout))
             .unwrap_or_else(|e| panic!("{}: {e}: {out:?}", dir.display()));
         assert_eq!(
-            v["workspace_id"],
-            canonical_id.as_str(),
+            velra_core::workspace::id(v["workspace_root"].as_str().unwrap()),
+            canonical_id,
             "from {}",
             dir.display()
         );
@@ -530,7 +530,7 @@ fn a_payload_with_a_byte_order_mark_or_crlf_is_recorded() {
 
 /// `--json` documents are ASCII, with every other character escaped, and
 /// mean the same. Reproduced before: PowerShell (7.6 and 5.1) decodes a
-/// program's output with the console code page, and `velra restore --list
+/// program's output with the console code page, and `velra pickup --list
 /// --json | ConvertFrom-Json` gave a `workspace_root` that was not the
 /// directory for a project named `proj é 日本`.
 #[test]
@@ -554,9 +554,9 @@ fn json_output_is_ascii_and_keeps_non_ascii_values() {
     // A document, a status, and an error naming a session that does not
     // exist -- by a non-ASCII id.
     let documents: [&[&str]; 3] = [
-        &["restore", "--list", "--json"],
+        &["pickup", "--list", "--json"],
         &["status", "--json"],
-        &["inspect", "--session", "sé-日本", "--json"],
+        &["pickup", "日本", "--json"],
     ];
     for args in documents {
         let out = env
@@ -574,16 +574,9 @@ fn json_output_is_ascii_and_keeps_non_ascii_values() {
         );
         let v: Value =
             serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{args:?}: {e}"));
-        match args[0] {
-            "restore" => {
-                let root = v["workspace_root"].as_str().unwrap();
-                assert!(root.ends_with("/proj é 日本"), "{root}");
-            }
-            "inspect" => {
-                let error = v["error"].as_str().unwrap_or_else(|| panic!("{v}"));
-                assert!(error.contains("sé-日本"), "{error}");
-            }
-            _ => {}
+        if args[0] == "pickup" {
+            let root = v["workspace_root"].as_str().unwrap();
+            assert!(root.ends_with("/proj é 日本"), "{root}");
         }
     }
 }

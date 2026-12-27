@@ -222,6 +222,144 @@ fn suite_passed_since(command: &str, failed: (i64, i64), passes: &[(i64, String,
         .any(|p| p.runner == run.runner && p.positionals.is_empty() && p.selections.is_empty())
 }
 
+/// Whether the whole suite passed in `later` after `failed` did not. For checks
+/// of two sessions, of which only the scopes are at hand.
+pub fn cleared_by(failed: &Check, later: &[Check]) -> bool {
+    let passes: Vec<(i64, String, i64)> = later
+        .iter()
+        .filter(|c| c.outcome == Outcome::Pass && c.kind == CommandKind::Test)
+        .map(|c| (0, c.scope.clone(), c.ts_ms))
+        .collect();
+    failed.outcome == Outcome::Fail && suite_passed_since(&failed.scope, (failed.ts_ms, 0), &passes)
+}
+
+/// The hash `path` had at `ts_ms`, where one was recorded: by an edit tool's
+/// event, or by looking at the disk (`changes::remember`).
+fn held_at(
+    conn: &Connection,
+    session_id: &str,
+    path: &str,
+    ts_ms: i64,
+) -> rusqlite::Result<Option<String>> {
+    conn.prepare_cached(
+        "SELECT content_hash FROM ( \
+           SELECT content_hash, ts_ms AS at, id FROM file_versions \
+             WHERE session_id = ?1 AND path = ?2 AND ts_ms <= ?3 \
+           UNION ALL \
+           SELECT content_hash, changed_ms, 0 FROM disk_versions \
+             WHERE project_id = (SELECT project_id FROM sessions WHERE session_id = ?1) \
+             AND path = ?2 AND changed_ms <= ?3) \
+         ORDER BY at DESC, id DESC LIMIT 1",
+    )?
+    .query_row(params![session_id, path, ts_ms], |r| r.get(0))
+    .optional()
+}
+
+/// Whether `path` is known to hold now what it held at `ts_ms`.
+pub fn holds_what_it_held(
+    conn: &Connection,
+    session_id: &str,
+    root: &Path,
+    path: &str,
+    ts_ms: i64,
+) -> rusqlite::Result<bool> {
+    let then = held_at(conn, session_id, path, ts_ms)?;
+    Ok(then.is_some_and(|then| hash::hash_file(&root.join(path)).0 == then))
+}
+
+/// A file a command changed and that was then put back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undone {
+    pub path: String,
+    pub by: String,
+    pub back_by: Option<String>,
+    pub back_ms: i64,
+}
+
+/// Whether a command line has Git replace files: a switched branch, a merge, a
+/// stash. What changed then is not something the agent tried.
+fn moves_the_tree(command: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "checkout",
+        "switch",
+        "merge",
+        "rebase",
+        "pull",
+        "stash",
+        "reset",
+        "cherry-pick",
+        "revert",
+    ];
+    shell::split_subcommands(command).iter().any(|sub| {
+        shell::parse_git(&shell::command_words(sub))
+            .is_some_and(|g| VERBS.contains(&g.sub.as_str()))
+    })
+}
+
+/// The attempts of one epoch that no edit tool shows: a file that a command
+/// changed and that later held again what it held before. An agent edits
+/// through the shell as often as through its tools. Only what is attributed to
+/// a command is an attempt; a branch switched by Git is not one.
+pub fn undone_through_the_shell(
+    conn: &Connection,
+    session_id: &str,
+    epoch: i64,
+) -> rusqlite::Result<Vec<Undone>> {
+    /// Longest a command runs between writing a file and being recorded.
+    const RAN_MAX_MS: i64 = 10 * 60 * 1000;
+    let ran = |at: i64| -> rusqlite::Result<Option<(String, String)>> {
+        conn.prepare_cached(
+            "SELECT kind, command_text FROM commands WHERE session_id = ?1 AND epoch = ?2 \
+             AND ts_ms BETWEEN ?3 AND ?4 ORDER BY ts_ms, id LIMIT 1",
+        )?
+        .query_row(params![session_id, epoch, at, at + RAN_MAX_MS], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()
+    };
+    let rows: Vec<(String, i64, String)> = conn
+        .prepare_cached(
+            "SELECT path, changed_ms, content_hash FROM disk_versions \
+             WHERE project_id = (SELECT project_id FROM sessions WHERE session_id = ?1) \
+             AND changed_ms <= (SELECT last_event_ms FROM sessions WHERE session_id = ?1) \
+             AND path NOT IN (SELECT path FROM edits WHERE session_id = ?1) \
+             AND path IN (SELECT path FROM disk_versions WHERE changed_ms >= \
+               (SELECT started_ms FROM sessions WHERE session_id = ?1)) \
+             ORDER BY path, changed_ms",
+        )?
+        .query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for versions in rows.chunk_by(|a, b| a.0 == b.0) {
+        // The last return to an earlier content.
+        let back = (2..versions.len()).rev().find_map(|j| {
+            let i = (0..j - 1).rev().find(|&i| versions[i].2 == versions[j].2)?;
+            versions[i + 1..j]
+                .iter()
+                .any(|v| v.2 != versions[j].2)
+                .then_some((i + 1, j))
+        });
+        let Some((away, back)) = back else { continue };
+        let Some((kind, by)) = ran(versions[away].1)? else {
+            continue;
+        };
+        if kind == CommandKind::Git.as_str()
+            || moves_the_tree(&by)
+            || snapshot::is_incidental(&versions[0].0)
+        {
+            continue;
+        }
+        out.push(Undone {
+            path: versions[0].0.clone(),
+            by,
+            back_by: ran(versions[back].1)?.map(|(_, command)| command),
+            back_ms: versions[back].1,
+        });
+    }
+    out.sort_by_key(|u| std::cmp::Reverse(u.back_ms));
+    Ok(out)
+}
+
 /// The files changed after `ts_ms`: what the disk shows, without the files
 /// whose content is what it was then, and with the files the session worked
 /// on that are gone.
@@ -235,21 +373,10 @@ pub fn changed_after(
     let Some(root) = root else { return Ok(None) };
     let mut out: Vec<String> = Vec::new();
     let found = seen.after(ts_ms);
-    // The hash a file had at that time, where one was recorded.
-    let mut at = conn.prepare_cached(
-        "SELECT content_hash FROM file_versions WHERE session_id = ?1 AND path = ?2 AND ts_ms <= ?3 \
-         ORDER BY ts_ms DESC, id DESC LIMIT 1",
-    )?;
     for path in found.iter().flatten() {
-        let then: Option<String> = at
-            .query_row(params![session_id, path, ts_ms], |r| r.get(0))
-            .optional()?;
-        if let Some(then) = then {
-            if hash::hash_file(&root.join(path)).0 == then {
-                continue;
-            }
+        if !holds_what_it_held(conn, session_id, root, path, ts_ms)? {
+            out.push(path.to_string());
         }
-        out.push(path.to_string());
     }
     let known: Vec<String> = conn
         .prepare_cached(
@@ -262,13 +389,10 @@ pub fn changed_after(
             continue;
         }
         let file = paths::resolve(&path, root);
-        if !file.exists() {
-            let then: Option<String> = at
-                .query_row(params![session_id, path, ts_ms], |r| r.get(0))
-                .optional()?;
-            if then != Some(hash::hash_file(&file).0) {
-                out.push(path);
-            }
+        if !file.exists()
+            && held_at(conn, session_id, &path, ts_ms)? != Some(hash::hash_file(&file).0)
+        {
+            out.push(path);
         }
     }
     out.sort();

@@ -74,7 +74,7 @@ pub fn relative_to_root(abs: &str, root: &str) -> String {
 /// A plain prefix test is not enough when `abs` reaches the file by a different
 /// route than `root` takes: `/var` against `/private/var` on macOS, an 8.3 short
 /// name against its long form on Windows. Without this, a path inside the
-/// project reads as being outside it, and the capsule prints an absolute path
+/// project reads as being outside it, and a handoff prints an absolute path
 /// (or drops the mention entirely). Resolving costs a syscall, so it runs only
 /// once the cheap test has already failed.
 pub fn relative_to_root_resolved(abs: &str, root: &str) -> String {

@@ -12,7 +12,10 @@
 //! time is [`Changes::complete`]` == false`, and nothing built on it may say
 //! "no changes".
 
+use crate::hash;
 use ignore::{WalkBuilder, WalkState};
+use rusqlite::{params, Connection};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -57,6 +60,18 @@ impl Changes {
             .collect();
         (known || !found.is_empty()).then_some(found)
     }
+
+    /// The part of a wider look that is about what changed after `since_ms`.
+    pub fn later_than(&self, since_ms: i64) -> Changes {
+        let later = |f: &&Changed| f.ms > since_ms;
+        let files: Vec<Changed> = self.files.iter().filter(later).cloned().collect();
+        let fits = files.len() < FILES_MAX;
+        Changes {
+            since_ms: since_ms.max(self.since_ms),
+            files: files.into_iter().take(FILES_MAX).collect(),
+            complete: self.complete && fits,
+        }
+    }
 }
 
 /// Directories never looked into, whether or not they are ignored: installed
@@ -82,6 +97,8 @@ const SKIPPED: &[&str] = &[
 
 /// Most files reported. Past this the exact list serves nobody.
 const FILES_MAX: usize = 2_000;
+/// Most files whose content is remembered.
+const ALL_MAX: usize = 20_000;
 
 fn ms(t: std::io::Result<SystemTime>) -> i64 {
     t.ok()
@@ -110,6 +127,15 @@ pub fn changed_ms(meta: &std::fs::Metadata) -> i64 {
 /// left out: a test run writes its caches and reports, and those are not the
 /// work. Stops at `deadline`.
 pub fn since(root: &Path, since_ms: i64, deadline: Option<Instant>) -> Changes {
+    walk(root, since_ms, FILES_MAX, deadline)
+}
+
+/// Every file under `root`, for [`remember`].
+pub fn all(root: &Path, deadline: Option<Instant>) -> Changes {
+    walk(root, i64::MIN, ALL_MAX, deadline)
+}
+
+fn walk(root: &Path, since_ms: i64, max: usize, deadline: Option<Instant>) -> Changes {
     let found: Mutex<Vec<Changed>> = Mutex::new(Vec::new());
     let complete = AtomicBool::new(root.is_dir());
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(6));
@@ -150,7 +176,7 @@ pub fn since(root: &Path, since_ms: i64, deadline: Option<Instant>) -> Changes {
                 };
                 let path = crate::paths::to_slash(&rel.to_string_lossy());
                 let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
-                if found.len() >= FILES_MAX {
+                if found.len() >= max {
                     complete.store(false, Ordering::Relaxed);
                     return WalkState::Quit;
                 }
@@ -165,6 +191,66 @@ pub fn since(root: &Path, since_ms: i64, deadline: Option<Instant>) -> Changes {
         files,
         complete: complete.into_inner(),
     }
+}
+
+/// Versions kept of one file.
+const VERSIONS_MAX: i64 = 20;
+
+/// Remembers what each file of `seen` holds, from the moment it last changed;
+/// the latest changes first. Returns how many were new.
+///
+/// A file's time says that it was written, not that it is different: switching
+/// a branch and back, or `git restore`, gives a file a new time and the
+/// content it had. With what a file held when a check ran on record,
+/// `evidence::changed_after` can tell the two apart (DECISIONS D170). What is
+/// remembered already costs nothing, so a look that ran out of time goes on
+/// at the next one. Stops at `deadline`.
+pub fn remember(
+    conn: &Connection,
+    project_id: &str,
+    root: &Path,
+    seen: &Changes,
+    deadline: Option<Instant>,
+) -> rusqlite::Result<usize> {
+    let known: HashSet<(String, i64)> = conn
+        .prepare_cached("SELECT path, changed_ms FROM disk_versions WHERE project_id = ?1")?
+        .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut unknown: Vec<&Changed> = seen
+        .files
+        .iter()
+        .filter(|f| !known.contains(&(f.path.clone(), f.ms)))
+        .collect();
+    unknown.sort_by_key(|f| std::cmp::Reverse(f.ms));
+    let mut new: Vec<(&Changed, String)> = Vec::new();
+    for f in unknown {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            break;
+        }
+        let file = root.join(&f.path);
+        let hash = hash::hash_file(&file).0;
+        // Read whole, and not written again meanwhile.
+        let still = std::fs::metadata(&file).is_ok_and(|m| changed_ms(&m) == f.ms);
+        if still && hash::is_content(&hash) {
+            new.push((f, hash));
+        }
+    }
+    if new.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction()?;
+    for (f, hash) in &new {
+        tx.prepare_cached("INSERT OR IGNORE INTO disk_versions VALUES (?1, ?2, ?3, ?4)")?
+            .execute(params![project_id, f.path, f.ms, hash])?;
+        tx.prepare_cached(
+            "DELETE FROM disk_versions WHERE project_id = ?1 AND path = ?2 AND changed_ms <= \
+             (SELECT changed_ms FROM disk_versions WHERE project_id = ?1 AND path = ?2 \
+              ORDER BY changed_ms DESC LIMIT 1 OFFSET ?3)",
+        )?
+        .execute(params![project_id, f.path, VERSIONS_MAX])?;
+    }
+    tx.commit()?;
+    Ok(new.len())
 }
 
 /// Whether a path is prose rather than something a check could cover.
@@ -236,6 +322,37 @@ mod tests {
         }
         assert_eq!(c.after(t), Some(want));
         assert_eq!(c.after(tick()), Some(vec![]));
+    }
+
+    /// What a file held is known from the moment it was written, however often
+    /// it is looked at, and only its latest versions are kept.
+    #[test]
+    fn what_a_file_held_is_remembered_from_when_it_was_written() {
+        let d = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&home.path().join("v.db"), crate::db::Role::Cli).unwrap();
+        let root = d.path();
+        write(root, "a.py");
+        let look = || {
+            let seen = since(root, 0, None);
+            remember(&db.conn, "p", root, &seen, None).unwrap()
+        };
+        assert_eq!(look(), 1);
+        assert_eq!(look(), 0, "already known");
+        for i in 0..VERSIONS_MAX + 5 {
+            std::thread::sleep(Duration::from_millis(3));
+            std::fs::write(root.join("a.py"), format!("{i}")).unwrap();
+            assert_eq!(look(), 1);
+        }
+        let kept: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM disk_versions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, VERSIONS_MAX);
+        let past = Instant::now() - Duration::from_millis(1);
+        write(root, "b.py");
+        let seen = since(root, 0, None);
+        assert_eq!(remember(&db.conn, "p", root, &seen, Some(past)).unwrap(), 0);
     }
 
     #[test]

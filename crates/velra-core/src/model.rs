@@ -75,37 +75,6 @@ string_enum!(
     IntentLevel { Root => "ROOT", Subtask => "SUBTASK", Latest => "LATEST" }
 );
 
-string_enum!(
-    /// Continuation delivery state (§15.1).
-    ContinuationState {
-        Pending => "PENDING",
-        Attached => "ATTACHED",
-        Confirmed => "CONFIRMED",
-        Superseded => "SUPERSEDED",
-        Expired => "EXPIRED",
-    }
-);
-
-string_enum!(
-    /// Continuation delivery channel (§15.3).
-    Channel { SessionStart => "session_start", PostTool => "post_tool", UserPrompt => "user_prompt" }
-);
-
-string_enum!(
-    /// Checkpoint trigger.
-    Trigger { Manual => "manual", Auto => "auto", Cli => "cli" }
-);
-
-impl ContinuationState {
-    /// PENDING and ATTACHED are "live" (§15.1).
-    pub fn is_live(self) -> bool {
-        matches!(
-            self,
-            ContinuationState::Pending | ContinuationState::Attached
-        )
-    }
-}
-
 /// Hook event names as they appear in the `events.hook_event` column.
 pub mod hook_event {
     pub const SESSION_START: &str = "SessionStart";
@@ -114,13 +83,9 @@ pub mod hook_event {
     pub const POST_TOOL_USE: &str = "PostToolUse";
     pub const POST_TOOL_USE_FAILURE: &str = "PostToolUseFailure";
     pub const STOP: &str = "Stop";
-    pub const PRE_COMPACT: &str = "PreCompact";
-    pub const POST_COMPACT: &str = "PostCompact";
     pub const SESSION_END: &str = "SessionEnd";
     /// Recorded when stdin could not be parsed but a session id was found.
     pub const MALFORMED: &str = "malformed";
-    /// Spooled when `pre-compact` could not insert its checkpoint.
-    pub const CHECKPOINT_REQUEST: &str = "checkpoint_request";
     /// The session took over another one's work (`/pickup`); `source` is the
     /// other session's id.
     pub const PICKUP: &str = "pickup";
@@ -155,9 +120,6 @@ mod tests {
     fn round_trips() {
         for k in CommandKind::ALL {
             assert_eq!(CommandKind::parse(k.as_str()), Some(*k));
-        }
-        for s in ContinuationState::ALL {
-            assert_eq!(ContinuationState::parse(s.as_str()), Some(*s));
         }
         assert!(CommandKind::Test < CommandKind::Git);
         assert_eq!(Outcome::Fail.to_string(), "FAIL");

@@ -66,10 +66,6 @@ pub const LATEST_KNOWN: Version = Version::new(2, 1, 269);
 pub const MIN_SESSION_START: Version = Version::new(1, 0, 62);
 /// `SessionEnd` hook (changelog 1.0.85).
 pub const MIN_SESSION_END: Version = Version::new(1, 0, 85);
-/// `PreCompact` hook (changelog 1.0.48).
-pub const MIN_PRE_COMPACT: Version = Version::new(1, 0, 48);
-/// `PostCompact` hook (changelog 2.1.76).
-pub const MIN_POST_COMPACT: Version = Version::new(2, 1, 76);
 /// Async command hooks (`"async": true`) — first changelog mention 2.1.23.
 pub const MIN_ASYNC: Version = Version::new(2, 1, 23);
 /// Conditional `if` field using permission-rule syntax (changelog 2.1.85).
@@ -86,12 +82,6 @@ pub const MIN_POWERSHELL_TOOL: Version = Version::new(2, 1, 84);
 /// `prompt_id` in hook input (docs: requires 2.1.196).
 pub const MIN_PROMPT_ID: Version = Version::new(2, 1, 196);
 
-/// Hook output strings are capped at 10,000 characters; longer output is
-/// spilled to a file (docs, "JSON output").
-pub const HOOK_OUTPUT_MAX_CHARS: usize = 10_000;
-/// Capsule ceiling, staying under the spill limit (§8.4).
-pub const CAPSULE_MAX_CHARS: usize = 9_500;
-
 /// Capabilities of a detected (or assumed) Claude Code version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Features {
@@ -100,8 +90,6 @@ pub struct Features {
     pub async_hooks: bool,
     pub session_start: bool,
     pub session_end: bool,
-    pub pre_compact: bool,
-    pub post_compact: bool,
     pub post_tool_use_failure: bool,
     pub post_tool_batch: bool,
     pub powershell_tool: bool,
@@ -119,8 +107,6 @@ impl Features {
             async_hooks: v >= MIN_ASYNC,
             session_start: v >= MIN_SESSION_START,
             session_end: v >= MIN_SESSION_END,
-            pre_compact: v >= MIN_PRE_COMPACT,
-            post_compact: v >= MIN_POST_COMPACT,
             post_tool_use_failure: v >= MIN_POST_TOOL_USE_FAILURE,
             post_tool_batch: v >= MIN_POST_TOOL_BATCH,
             powershell_tool: v >= MIN_POWERSHELL_TOOL,
@@ -367,9 +353,8 @@ mod tests {
         assert!(!old.exec_form, "exec form needs 2.1.139");
         assert!(old.if_field, "if field exists since 2.1.85");
         assert!(!old.post_tool_batch);
-        assert!(old.post_compact);
         let ancient = Features::for_version(Some(Version::new(1, 0, 50)));
-        assert!(!ancient.session_end && !ancient.async_hooks && ancient.pre_compact);
+        assert!(!ancient.session_end && !ancient.async_hooks);
     }
 
     /// A script that sleeps, then records that it finished and prints a

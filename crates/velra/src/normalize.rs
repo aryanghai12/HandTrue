@@ -73,12 +73,6 @@ pub struct HookInput<'a> {
     #[serde(deserialize_with = "lenient_string")]
     pub reason: Option<String>,
     #[serde(deserialize_with = "lenient_string")]
-    pub trigger: Option<String>,
-    #[serde(deserialize_with = "lenient_string")]
-    pub compact_summary: Option<String>,
-    #[serde(deserialize_with = "lenient_string")]
-    pub summary: Option<String>,
-    #[serde(deserialize_with = "lenient_string")]
     pub tool_name: Option<String>,
     #[serde(deserialize_with = "lenient_string")]
     pub tool_use_id: Option<String>,
@@ -97,8 +91,6 @@ pub struct HookInput<'a> {
     #[serde(default, deserialize_with = "lenient_bool")]
     pub is_interrupt: Option<bool>,
     #[serde(borrow, default)]
-    pub custom_instructions: Option<&'a RawValue>,
-    #[serde(borrow, default)]
     pub tool_input: Option<&'a RawValue>,
     #[serde(borrow, default)]
     pub tool_response: Option<&'a RawValue>,
@@ -109,17 +101,6 @@ pub struct HookInput<'a> {
 impl HookInput<'_> {
     pub fn error_text(&self) -> Option<&str> {
         self.error.as_deref().or(self.error_message.as_deref())
-    }
-
-    pub fn summary_text(&self) -> Option<&str> {
-        self.compact_summary.as_deref().or(self.summary.as_deref())
-    }
-
-    pub fn has_custom_instructions(&self) -> bool {
-        self.custom_instructions.is_some_and(|r| {
-            let t = r.get().trim();
-            t != "null" && t != "\"\"" && !t.is_empty()
-        })
     }
 }
 
@@ -458,7 +439,6 @@ fn longest_field(p: &mut Payload) -> Option<&mut String> {
         p.stdout_tail.as_mut(),
         p.stderr_tail.as_mut(),
         p.error.as_mut(),
-        p.summary.as_mut(),
         p.prompt.as_mut(),
         p.command.as_mut(),
     ]
@@ -496,8 +476,6 @@ pub fn enforce_budget(p: &mut Payload, max_bytes: usize) {
                 p.stderr_tail = None;
             } else if p.error.as_deref() == Some("") {
                 p.error = None;
-            } else if p.summary.as_deref() == Some("") {
-                p.summary = None;
             } else if p.prompt.as_deref() == Some("") {
                 p.prompt = None;
             } else if p.command.as_deref() == Some("") {

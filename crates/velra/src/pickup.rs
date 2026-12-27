@@ -9,9 +9,9 @@
 use std::path::Path;
 use std::time::Instant;
 use velra_core::event::{dedupe_key, NewEvent, Payload};
-use velra_core::handoff::{self, Entry};
+use velra_core::handoff::{self, source_label, Entry};
 use velra_core::model::hook_event as he;
-use velra_core::render::source_label;
+use velra_core::sessions::{self, SessionMatch};
 use velra_core::{text, time, transcript};
 
 /// Sessions listed.
@@ -85,10 +85,9 @@ pub fn answer(conn: &rusqlite::Connection, req: &Request<'_>) -> Result<Answer, 
     };
     let index = word.parse::<usize>().ok().filter(|_| word.len() < 4);
     if index.is_none() && !word.is_empty() && (looks_like_id(word) || word == req.arg.trim()) {
-        use crate::inspect::SessionMatch;
-        match crate::inspect::resolve_session(conn, word)? {
+        match sessions::resolve_session(conn, word)? {
             SessionMatch::One(id) => {
-                let here = velra_core::restore::session_in_workspace(conn, req.project_id, &id)?;
+                let here = sessions::session_in_workspace(conn, req.project_id, &id)?;
                 return match here {
                     Some(_) => one(id),
                     None => Ok(Answer::NoSuch(format!(

@@ -16,7 +16,7 @@ never overstating what it does.
    path (`ci/check-no-network-deps.sh` enforces it), no telemetry, no model
    calls.
 4. **Record decisions.** Every resolved ambiguity or behavioural change gets
-   a numbered row in [`DECISIONS.md`](DECISIONS.md) (currently D1–D168),
+   a numbered row in [`DECISIONS.md`](DECISIONS.md) (currently D1–D173),
    with what was reproduced or measured to justify it.
 5. **Claims follow evidence.** Documentation says what the code does and
    what was measured, and nothing more. [docs/GUARANTEES.md](docs/GUARANTEES.md)
@@ -38,20 +38,8 @@ with `pytest`.
 
 ## Before you open a pull request
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features --no-fail-fast
-cargo test --workspace --no-fail-fast            # default features: CI does not run this one
-python -m pytest bench/tests -q
-python bench/tokenburn/run.py --selftest
-python bench/tokenburn/run.py --preflight
-python scripts/smoke.py                          # needs the release binary
-```
-
-All of these are offline and spend nothing. What each suite covers, the
-tests that are platform-specific or ignored, and the known intermittent
-failures: [docs/TESTING.md](docs/TESTING.md).
+Run what is listed under [Tests](docs/DEVELOPMENT.md#tests). All of it is
+offline and spends nothing.
 
 CI also runs an MSRV job, an IPC fuzz job, the no-network dependency check
 and the hook latency budgets (reported, not gating).
@@ -61,9 +49,9 @@ and the hook latency budgets (reported, not gating).
 - **Hook path.** `main.rs` dispatches hooks before clap or any
   initialisation; keep work there minimal. Test through the real binary
   (`crates/velra/tests/common`), not only through the library.
-- **Capsule.** The renderer is a pure function with a hard ceiling. Add a
-  property or golden test, keep the ladder tests describing the behaviour,
-  and check the effect on a real session with `velra inspect --trace`.
+- **Evidence.** Never lower the bar for `PASSED`. A change to how results are
+  read must keep the recorded corpus without a false result
+  (`crates/velra-core/tests/outcome_corpus.rs`).
 - **Settings.** `velra disable` must restore the settings file byte for
   byte; `crates/velra/tests/settings_edit.rs` guards it.
 - **Workspace identity** lives in one function,
@@ -75,27 +63,16 @@ and the hook latency budgets (reported, not gating).
 
 ## Benchmark changes
 
-The benchmark is only worth anything if nobody can quietly tune it.
-
-- `bench/tokenburn/preregistration_tokenburn.json` is hashed into every
-  artifact. Changing it after a run invalidates that run instead of
-  reinterpreting it. Amendments bump its version and say why.
-- Frozen result trees are protected: the runner refuses to write into them
-  (`bench/tokenburn/runroot.py`). Put a new run under a new
-  `--results-root`. Never edit a file under `bench/results/` by hand.
-- A pipeline change that would alter the committed v0.1.2 verdicts fails
-  `bench/tests/test_tokenburn_requal_evidence.py`. If the change is a
-  genuine fix, re-score into a copy, record the correction in
-  `DECISIONS.md`, and keep the original evidence.
-- Live runs cost money, refuse to start without
-  `VELRA_ALLOW_LIVE_BENCHMARK=1` and `--live`, and refuse from inside a
-  Claude Code session. See [`bench/README.md`](bench/README.md).
+The benchmark is only worth something if nobody can quietly tune it. Its
+targets are in the plan and in the script, and the script's hash goes into every
+run. Do not change either to make a run pass, and publish the losses. A live run
+needs `--live` and `VELRA_ALLOW_LIVE_BENCHMARK=1`, and uses up a plan's
+allowance or costs money. See [`bench/README.md`](bench/README.md).
 
 ## Reporting bugs and security issues
 
 Open an issue with `velra --version`, `velra doctor --json`, your OS and
-Claude Code version, and, for a capsule content problem,
-`velra inspect --session <id> --trace "<fact>" --json`. Capsules and logs
+Claude Code version. Handoffs and logs
 quote your prompts and file paths: review what you paste.
 
 Security vulnerabilities: use a private advisory, as described in

@@ -1,29 +1,12 @@
 # Guarantees and limits
 
-This page says what Velra 0.1.2 promises, how strongly, and on what
-evidence. It sorts every claim into one of four tiers:
-
-| Tier | Meaning |
-|---|---|
-| **Guaranteed** | Enforced by the implementation and checked by automated tests that pass on the release tree. |
-| **Supported** | Implemented and tested, but it depends on something Velra does not control, usually Claude Code's hook behaviour. |
-| **Known limitation** | A boundary of the design, stated so nobody has to find it by accident. |
-| **Unverified** | Not established by any evidence in this repository. Treat it as unknown. |
-
-Test names below are real and can be run by name, for example
-`cargo test -p velra --test staging_claims`. Numbered decisions (`D…`) are
-rows in [DECISIONS.md](../DECISIONS.md).
-
-- [Guaranteed](#guaranteed)
-- [Delivery semantics, precisely](#delivery-semantics-precisely)
-- [Supported](#supported)
-- [Known limitations](#known-limitations)
-- [Unverified](#unverified)
-- [Platform support](#platform-support)
-
----
+What the current source promises, and on what evidence. Test names are real:
+`cargo test -p velra --test pickup`. Numbers like D151 are rows in
+[DECISIONS.md](../DECISIONS.md).
 
 ## Guaranteed
+
+Enforced by the code and checked by tests.
 
 | Property | What holds | Checked by |
 |---|---|---|
@@ -31,59 +14,16 @@ rows in [DECISIONS.md](../DECISIONS.md).
 | **One file inside your repository, never in a commit** | State lives under `$VELRA_HOME`. In a Git repository Velra also writes `.velra/STATE.md`, only after `.velra/` is in the clone's `.git/info/exclude`, and never over a file that is not its own or that Git tracks. Outside both it edits your user-level Claude Code settings and installs the `/pickup` skill. `disable` removes all of it. | `statefile::tests`; `pickup::setup_asks_first_and_disable_leaves_nothing_behind`, `a_hundred_agent_commits_carry_no_ai_line_and_the_repo_keeps_its_hooks`; `settings_edit.rs` |
 | **Two things are ever stopped** | A commit or pull request command that carries an AI co-author line, and once per return the first message into a session of over 200,000 tokens after more than an hour. Both can be turned off. Nothing is stopped when Velra fails or runs out of time. | `pickup::ordinary_coding_is_never_blocked`, `a_large_cold_session_is_held_once_and_only_for_a_person`, `an_attribution_choice_of_the_users_is_kept` |
 | **A handoff keeps what matters** | A `/pickup` handoff never exceeds 2,500 estimated tokens or 9,500 characters; the goal, the rules and the evidence are cut last. What was recorded before an agent was killed is in it. | `handoff::tests::whatever_the_size_it_fits_and_keeps_goal_rules_and_evidence`; `pickup::twenty_handoffs_carry_the_goal_the_rules_and_the_evidence`, `killed_at_any_of_twenty_points_the_record_holds_what_happened` |
-| **"No changes since" is only said after looking** | Every file Git does not ignore was looked at; otherwise it says "not checked". A change that restores both a file's content and its times is not seen. | `changes::tests`; `evidence::tests::the_line_states_facts` |
-| **Hooks fail open** | Every `velra hook …` and `velra reduce` exits 0, writes nothing to stderr, and writes at most one JSON object to stdout, including on panic, timeout, a locked, corrupt or read-only database, and malformed input. | `fail_open.rs`; `ipc_contract::b1_*`, `b2_fuzz_*`; `staged_delivery::stdout_contains_only_structured_json` |
-| **Redaction before persistence** | Strings matching Velra's secret detectors are replaced with `[REDACTED:<kind>]` before anything is written, the spool included. Sensitive paths are stored as path and hash only. | `security::j1_secrets_never_reach_the_database_or_the_capsule`, `a_planted_secret_reaches_no_persisted_or_printed_surface`, `j2_sensitive_paths_store_only_the_path_and_hash` |
-| **Bounded capsule** | A rendered capsule never exceeds 1,000 estimated tokens or 9,500 characters, whatever `budget_tokens` is set to. A staged file larger than that is refused at delivery. | `capsule::e2_budget_always_holds` (property test); `render_fidelity::rendered_sizes_are_within_budget`; `staged_delivery::oversized_capsule_rejected` |
-| **Deterministic rendering** | The same ledger rendered at the same clock gives byte-identical text. Replaying the recorded events rebuilds the same capsule. | `render_fidelity::identical_input_renders_identically`; `restore::deterministic_capsule_generation`; `lifecycle::replaying_the_recorded_events_rebuilds_the_same_capsule` |
-| **Only an explicit request crosses sessions** | The in-session continuation is delivered only to the session that produced it. The only ways one session's state reaches another are `/pickup` and `velra restore`, for a session of the same workspace. | `continuation_lifecycle::a_continuation_is_never_delivered_to_another_session`; `lifecycle::restores_never_cross_sessions_or_workspaces` |
-| **Workspace isolation** | A staged capsule is delivered only in the workspace it was staged for. The hook and the CLI resolve workspaces with one function. | `workspace_identity.rs`; `staged_delivery::wrong_workspace_rejected`, `hook_and_cli_agree_on_workspace_identity` |
-| **Source identity** | The staged record names its source session. The capsule says it is another session's record and names that session's first 8 characters (D147). The destination keeps its own session id. | `restore::destination_session_does_not_inherit_source_session_identity`; `staged_delivery::the_destination_session_does_not_inherit_the_source_identity` |
-| **Startup-only restore delivery** | A restore capsule is consumed only by `SessionStart` with source `startup`. `clear`, `resume`, `compact`, `fork` and unknown sources leave it staged. | `staged_delivery::clear_rejects_startup_only_capsule` and siblings; `an_unknown_session_start_source_is_refused` |
-| **At-most-once restore delivery** | One staged record is delivered at most once, including under concurrent session starts and a restage during delivery. See [below](#delivery-semantics-precisely) for what happens when a process dies. | `staging_claims.rs`; `staged_delivery::concurrent_session_start_single_winner`, `duplicate_session_start_delivers_once` |
-| **Integrity at delivery** | A record that fails its content hash, names another workspace, is malformed, is an unknown format version, or is older than 7 days is not delivered, and an older record is never delivered in its place. | `staged_delivery::a_capsule_failing_its_content_hash_is_rejected`, `stale_capsule_rejected`, `malformed_capsule_rejected`; `staging_claims::every_invalid_record_has_one_stated_outcome_and_no_fallback` |
+| **"No changes since" is only said after looking** | Every file Git does not ignore was looked at; otherwise it says "not checked". A file that holds what it held when the check ran is not listed, whatever its time says. | `changes::tests`; `pickup::a_file_written_again_with_the_same_content_has_not_changed` |
+| **Hooks fail open** | Every `velra hook …` and `velra reduce` exits 0, writes nothing to stderr, and writes at most one JSON object to stdout, including on panic, timeout, a locked, corrupt or read-only database, and malformed input. | `fail_open.rs`; `ipc_contract::b1_*`, `b2_fuzz_*` |
+| **Redaction before persistence** | Strings matching Velra's secret detectors are replaced with `[REDACTED:<kind>]` before anything is written, the spool included. Sensitive paths are stored as path and hash only. | `security::j1_secrets_never_reach_the_database_or_the_handoff`, `a_planted_secret_reaches_no_persisted_or_printed_surface`, `j2_sensitive_paths_store_only_the_path_and_hash` |
 | **Settings restored byte for byte** | `velra disable` returns the settings file to its pre-`enable` bytes when Velra's hooks were the only ones added. Comments, key order and a UTF-8 BOM are kept. | `settings_edit.rs`; `platform::a_settings_file_with_a_byte_order_mark_keeps_it_through_enable_and_disable` |
 | **No event loss under tested contention** | Concurrent hook processes, a held write lock, an interrupted reduce and a corrupt database lose no recorded event and store none twice. | `storage::c1_*`–`c6_*`; `storage_faults.rs` |
+| **A pass was seen** | `PASSED` needs the runner's own exit status or its own summary. On 442 recorded runs of seven runners there is no false pass and no false failure. | `velra-core` `outcome_corpus.rs` |
+| **One workspace** | A session's work is handed only to a session of the same workspace, and only when asked. The hook and the CLI find the workspace with one function. | `workspace_identity.rs` |
 
-"Estimated tokens" are Velra's own estimate (`crates/velra-core/src/text.rs`),
-not a tokenizer count. `capsule::estimator_is_above_real_tokenizer_counts`
-checks that the estimate stays above real tokenizer counts on recorded
-fixtures, so the ceiling is conservative for those fixtures.
-
-## Delivery semantics, precisely
-
-Velra does not claim exactly-once delivery anywhere. What it does claim:
-
-**Restore capsule (`velra restore` → next new session).**
-
-- The claim is the exclusive creation of `capsule.<gen>.claimed`. Nothing
-  ever takes a claim over, so two processes never both hold one.
-- The capsule is written to stdout while the claim is held. The record is
-  deleted only after that write succeeded.
-- If the write fails, the claim is released and the capsule stays staged
-  for the next session start.
-- If the process dies **after** writing and **before** deleting (for
-  example, killed by its watchdog), Velra cannot tell whether Claude Code
-  received the capsule. It is **not** delivered again. After a minute,
-  `velra status` reports it as `claimed_interrupted`; run `velra restore`
-  to stage it again.
-
-So across a process kill the guarantee is **at most once**, and the outcome
-can be zero deliveries (`staging_claims::the_hook_killed_by_its_watchdog_after_emitting_does_not_deliver_twice`).
-
-**In-session continuation (after `/compact`).**
-
-- A continuation moves `PENDING → ATTACHED → CONFIRMED`. It is written on
-  the first of `SessionStart(compact|resume)`, `UserPromptSubmit` or
-  `PostToolUse` after the compaction, and no other channel writes it after
-  that.
-- The prompt channel may write it again, up to three writes in all
-  (`continuation::MAX_ATTACH`), only when the previous turn ended before any
-  tool call or turn end, which is how an aborted turn looks from a hook.
-- `ATTACHED` means the capsule was written to Claude Code. `CONFIRMED` means
-  the session produced another tool call or turn end afterwards. Neither
-  proves that a model read it: Claude Code returns nothing to a hook (D113).
-- A continuation older than 7 days is not written.
+"Estimated tokens" are Velra's own estimate. `token_estimate.rs` checks that it
+stays above real tokenizer counts on ten recorded texts.
 
 ## Supported
 
@@ -96,41 +36,25 @@ on Claude Code:
 - **Payload shapes.** Hook input and transcripts are not a stable public
   interface. Velra parses them tolerantly. Its fixtures are recorded from
   Claude Code 2.1.272 (`tests/fixtures/claude-code/2.1.272/`), and the live
-  benchmark ran on 2.1.280.
+  benchmark ran on 2.1.358.
 - **Version gates.** Which hooks are registered depends on the detected
   Claude Code version ([Configuration](CONFIGURATION.md#hook-registration)).
   After a Claude Code upgrade, run `velra enable` again.
-- **Receipt.** Claude Code places `additionalContext` into the session. The
-  live benchmark observed the delivered bytes in the destination sessions;
-  Velra itself cannot observe that from a hook.
 
 ## Known limitations
 
-**What the capsule is.** A bounded rendering of recorded operational state:
-prompts, tool events, test runs, edits and reverts. It is not the
-conversation. Of the assistant's prose only up to 1 KB of a turn's last message is
-kept, for `/pickup`; its reasoning is never captured.
-A reverted edit is recorded as *what* changed, with a short excerpt, not
-*why*. Velra only knows sessions it watched.
-
-**The budget trade-off (D64, D71, D72).** The default target is 740
-estimated tokens. When a capsule does not fit, a fixed, named ladder removes
-detail: regenerable output and list tails first, then prose, with exact
-identifiers (test ids, file paths, the next function named) kept longest.
-The consequence is deliberate: under pressure your own wording is shortened
-or dropped before an identifier is. A larger `budget_tokens` keeps more
-(up to the 1,000-token ceiling) at the cost of context in every session
-that receives it. Margins can be small: the retention fixture renders 4
-tokens under its budget, so the restored capsule's framing was held to no
-more than a continuation's (D147). `velra inspect --trace <fact>` names the
-rung that removed a line.
-
-**Snapshots, not live state.** A restore renders the source session at the
-moment you run the command. Work done afterwards is not included; restage
-to refresh. A staged capsule expires after 7 days.
-
-**`/clear`.** A restore renders the session's current epoch, and `/clear`
-starts a new, empty one. Stage **before** you clear.
+- **Not the conversation.** A handoff holds the goal, rules, checks, edits and
+  reverts. Of the agent's prose, only up to 1 KB of a turn's last message is
+  kept. Its reasoning is never captured. A reverted edit says *what* changed,
+  not *why*.
+- **Only what Velra watched.** Sessions from before `velra enable`, and checks
+  run outside Claude Code, are not there.
+- **Rules are found by wording.** Some task instructions read like rules and
+  are listed as such; an unusual wording can be missed.
+- **Redaction is pattern matching.** An unusual secret format can pass through
+  ([Security](../SECURITY.md#redaction)).
+- **What a file held** is known only if a session saw it. After a branch switch,
+  a file no session had seen changing counts as changed.
 
 **Duplicate events (D148).** A tool event is deduplicated by its
 `tool_use_id`, so the same tool call delivered to two registered copies of
@@ -148,11 +72,6 @@ the hook is stored once. Three cases are not covered:
   project-level `.claude/settings*.json`, so a copy registered there stays
   registered (D110).
 
-**Redaction is pattern matching.** It covers the formats listed in
-[SECURITY.md](../SECURITY.md#redaction). An unusual secret format can pass
-through. Anything you type into a prompt can reach the next session in that
-workspace via a restore.
-
 **Settings edits race other writers.** `enable`/`disable` check for a
 concurrent change immediately before the atomic rename and retry, but the
 window from that check to the rename remains. Under a stress test saving the
@@ -164,42 +83,24 @@ event is spooled if the deadline falls after the event was built. A deadline
 while stdin is still being read or parsed loses that event and logs it to
 `logs/errors.log`.
 
-**Spool backlog.** Before deciding whether to re-write a continuation, the
-prompt hook ingests at most 32 spool files (D120). A larger backlog is
-ingested by the next reducer pass or CLI command.
-
 ## Unverified
 
-Nothing in this repository establishes the following. Treat them as
-unknown:
-
-- **macOS on the release tree.** The last CI run on macOS (`108c70d`) failed.
-  The fix for the known cause (D146) passes locally and under simulated CPU
-  starvation on Linux, but has not run on macOS.
-- **The final build with a live model.** The live benchmark ran on build
-  `51b96cb`, before the retention fix (`c7deb12`) and twelve hardening
-  phases. The final build has been checked offline against the same source
-  ledgers ([Benchmark](BENCHMARK.md#2-final-build-replay-of-the-frozen-source-ledgers)),
-  not in a live session.
-- **Claude Code versions** other than the recorded 2.1.272 fixtures and the
-  2.1.280 live run.
-- **ARM64 on Linux and Windows, and x64 on macOS.** Release builds are
-  produced for them; no test runs on them.
-- **Power loss, network file systems, and long-running databases** far
-  larger than the 100,000-event test seed.
-- **Other coding agents.** Velra integrates with Claude Code only.
+- macOS and Windows on this tree: CI has not run on it.
+- ARM64 on Linux and Windows, and x64 on macOS: built, never tested.
+- How the evidence line and the held message look in the terminal and the
+  desktop app ([checklist](E2E_CHECKLIST.md)).
+- Power loss, network file systems, and databases far above 100,000 events.
 
 ## Platform support
 
 | Platform | Release target | Automated tests | Status of this release tree |
 |---|---|---|---|
-| Windows x64 | `x86_64-pc-windows-msvc` | CI `windows-latest` | see [Testing → Platform coverage](TESTING.md#platform-coverage) |
-| Linux x64 | `x86_64-unknown-linux-musl` | CI `ubuntu-latest` (glibc) | see [Testing → Platform coverage](TESTING.md#platform-coverage) |
+| Windows x64 | `x86_64-pc-windows-msvc` | CI `windows-latest` | not run on this tree yet |
+| Linux x64 | `x86_64-unknown-linux-musl` | CI `ubuntu-latest` (glibc) | passes locally |
 | macOS arm64 | `aarch64-apple-darwin` | CI `macos-latest` | last CI run failed (`108c70d`); fix unverified on macOS |
 | macOS x64 | `x86_64-apple-darwin` | none | built, untested |
 | Linux arm64 | `aarch64-unknown-linux-musl` | none | built, untested |
 | Windows arm64 | `aarch64-pc-windows-msvc` | none | built, untested |
 
----
 
-[← README](../README.md) · [Architecture](ARCHITECTURE.md) · [Restore](RESTORE.md) · [Security](../SECURITY.md) · [Testing](TESTING.md)
+[← README](../README.md) · [Architecture](ARCHITECTURE.md) · [Security](../SECURITY.md)

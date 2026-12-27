@@ -1,49 +1,104 @@
-//! Builds a render [`Snapshot`] from the materialized tables, applying the
-//! deterministic content-selection rules of §16.2.
+//! Selects what one epoch of a session was about from the ledger's tables,
+//! for the handoff (`crate::handoff`).
 
-use crate::constraint::ConstraintKind;
-use crate::git;
-use crate::model::{CommandKind, IntentLevel, Mechanism, Outcome, Trigger};
+use crate::event::PathMention;
+use crate::git::{self, GitInfo};
+use crate::model::{CommandKind, IntentLevel, Mechanism, Outcome};
 use crate::paths;
-use crate::reducer::{project_root, session_epoch};
-use crate::render::{
-    AttemptView, CommandRef, ConstraintView, DeadEndView, FailureView, IntentView, NextTarget,
-    Snapshot, TestStatusView, WorkingFileView,
-};
+use crate::reducer::project_root;
 use crate::shell;
 use crate::testids;
-use crate::text::names_identifier;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
 
-/// Identity and framing for a snapshot.
-#[derive(Debug, Clone)]
-pub struct SnapshotMeta {
-    pub checkpoint_id: String,
-    pub created_ms: i64,
-    pub trigger: Trigger,
-    pub partial: bool,
-    pub preview: bool,
-    /// Built by `velra restore` for another session to read: the capsule then
-    /// says it is another session's record and names that session
-    /// (`crate::restore::snapshot_meta`, D147).
-    pub restore: bool,
-    pub tz_offset_secs: i32,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntentView {
+    pub id: i64,
+    pub text: String,
+    pub ts_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureView {
+    pub id: i64,
+    pub kind: CommandKind,
+    pub command: String,
+    pub exit_code: Option<i64>,
+    pub excerpt: Vec<String>,
+    pub ts_ms: i64,
+    /// The workspace files its output names.
+    pub mentions: Vec<PathMention>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandRef {
+    pub id: i64,
+    pub command: String,
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadEndView {
+    pub id: i64,
+    pub path: String,
+    pub subagent: bool,
+    pub edit_ids: Vec<i64>,
+    pub mechanism: Mechanism,
+    pub command: Option<String>,
+    pub resolved_ms: i64,
+    /// Excerpt lines (without the `- ` / `+ ` markers); `None` for sensitive paths.
+    pub minus: Option<String>,
+    pub plus: Option<String>,
+    /// The edit `minus`/`plus` were taken from ([`dead_end_evidence`]).
+    pub excerpt_edit: Option<i64>,
+    pub observed_after: Option<CommandRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkingFileView {
+    pub path: String,
+    pub edits: u32,
+    pub reads: u32,
+    pub in_failure: bool,
+}
+
+/// One test's status across the session's runs (see `crate::testids`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestStatusView {
+    /// Exact identifier as the runner printed it, e.g. `tests/x.py::test_y`.
+    pub id: String,
+    /// The latest run that covered it reported it failing.
+    pub failing: bool,
+    /// The runner's one-line reason from the most recent failure.
+    pub detail: Option<String>,
+    /// The most recent run that reported it failing.
+    pub last_fail: CommandRef,
+    pub last_fail_ms: i64,
+    /// When no longer failing: the passing run that covered it.
+    pub passed: Option<CommandRef>,
+    pub passed_ms: Option<i64>,
+}
+
+/// What one epoch of a session was about, already selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub root: Option<IntentView>,
+    pub latest: Option<IntentView>,
+    pub git: Option<GitInfo>,
+    /// The most recent failing check nothing has cleared.
+    pub failure: Option<FailureView>,
+    /// Per-test status, highest focus first ([`test_statuses`]).
+    pub tests: Vec<TestStatusView>,
+    /// At most [`DEAD_ENDS_MAX`], most recent first ([`pick_dead_ends`]).
+    pub dead_ends: Vec<DeadEndView>,
+    /// Highest rank first ([`rank`]).
+    pub working_files: Vec<WorkingFileView>,
 }
 
 const DEAD_ENDS_MAX: usize = 4;
-/// Constraint sentences carried into a snapshot before the ladder trims them.
-const CONSTRAINTS_MAX: usize = 3;
-/// Rejection statements carried into a snapshot, oldest first.
-const REJECTIONS_MAX: usize = 4;
-const ATTEMPTS_MAX: usize = 4;
 const WORKING_MAX: usize = 8;
-/// Tests carried into a snapshot before the ladder trims them.
+/// Tests carried into a snapshot.
 pub const TESTS_MAX: usize = 6;
-/// Superseded messages searched, newest first, for an earlier one that names
-/// code (see [`earlier_message`]).
-const EARLIER_SCAN: i64 = 12;
-
 fn session_project(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<String>> {
     let from_sessions = conn
         .prepare_cached("SELECT project_id FROM sessions WHERE session_id = ?1")?
@@ -73,7 +128,7 @@ fn command_ref(conn: &Connection, id: i64) -> rusqlite::Result<Option<CommandRef
         .optional()
 }
 
-/// One `file_stats` row plus whether the capsule already names the file.
+/// One `file_stats` row plus what makes the file stand out.
 ///
 /// Public because the ranking derived from it is a documented, tested property
 /// of the ledger rather than a private detail of one query.
@@ -100,7 +155,7 @@ pub fn is_outside_workspace(path: &str) -> bool {
     paths::is_absolute_str(path) || path.starts_with("../") || path.starts_with("..\\")
 }
 
-/// Rank of a file in `[FILE_ACTIVITY]`, highest first.
+/// Rank of a file in the file list, highest first.
 ///
 /// ```text
 /// score = 6*pinned + 4*in_failure + 3*min(edits,3) + 2*[reads>=2] + min(reads,3)
@@ -125,7 +180,7 @@ pub fn working_score(s: &FileStat) -> u32 {
         + s.reads.min(3)
 }
 
-/// Sorts `stats` into `[FILE_ACTIVITY]` order, highest rank first.
+/// Sorts `stats` into the file list order, highest rank first.
 ///
 /// Files inside the workspace always rank above files outside it. In the
 /// v0.1.2 Token-Burn qualification the agent wrote Claude Code memory notes
@@ -181,7 +236,7 @@ pub fn split_excerpt(excerpt: &str) -> (Option<String>, Option<String>) {
 ///
 /// Runs are replayed in order. A failing run sets every test its output names
 /// to failing; a passing run clears every tracked test it covers
-/// ([`testids::run_covers`]). The result is the one fact the capsule used to
+/// ([`testids::run_covers`]). The result is the one fact a list of failed commands would
 /// lose: which *tests* were failing, which of them the session got passing, and
 /// their exact identifiers — independent of which command happened to run last.
 ///
@@ -290,68 +345,14 @@ pub fn test_statuses(
     Ok(acc.into_iter().take(TESTS_MAX).map(|a| a.view).collect())
 }
 
-/// The most recent earlier user message that names code, when the latest one
-/// does not.
-///
-/// The intent model keeps one `LATEST` message and supersedes it with every
-/// new prompt of three characters or more. That is right for "what was I just
-/// asked", and wrong when the last thing said is a sign-off: in the v0.1.2
-/// Token-Burn qualification "Right. The next thing to look at is retry_backoff
-/// …" was superseded one prompt later by "I'm going to leave this session
-/// here", and the only statement of the next action never reached the
-/// snapshot. The superseded row was still in the ledger.
-///
-/// So when the latest message names no identifier ([`names_identifier`]), the
-/// newest superseded `LATEST`/`SUBTASK` message that does is carried alongside
-/// it. Nothing is carried when the latest message already names code, which
-/// keeps the section from turning into a transcript.
-pub fn earlier_message(
-    conn: &Connection,
-    session_id: &str,
-    epoch: i64,
-    latest: Option<&IntentView>,
-    exclude: &[&str],
-) -> rusqlite::Result<Option<IntentView>> {
-    let Some(latest) = latest.filter(|l| !names_identifier(&l.text)) else {
-        return Ok(None);
-    };
-    let rows: Vec<IntentView> = conn
-        .prepare_cached(
-            "SELECT id, text, created_ms FROM intents \
-             WHERE session_id = ?1 AND epoch = ?2 AND level IN ('LATEST', 'SUBTASK') \
-             AND superseded_ms IS NOT NULL AND id < ?3 ORDER BY id DESC LIMIT ?4",
-        )?
-        .query_map(params![session_id, epoch, latest.id, EARLIER_SCAN], |r| {
-            Ok(IntentView {
-                id: r.get(0)?,
-                text: r.get(1)?,
-                ts_ms: r.get(2)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(rows
-        .into_iter()
-        .map(|v| IntentView {
-            text: user_text(&v.text),
-            ..v
-        })
-        .find(|v| {
-            names_identifier(&v.text)
-                && v.text != latest.text
-                && !exclude.contains(&v.text.as_str())
-        }))
-}
-
 /// Which dead ends a snapshot carries, given their paths most recent first:
 /// indices into `paths`, in the same order, at most `max`.
 ///
 /// Every distinct file gets a slot before any file gets a second one. The
-/// capsule's promise about dead ends is that a rejected route is not taken
+/// promise about dead ends is that a rejected route is not taken
 /// again, and a route is identified by the file it changed; a fourth retry of
 /// one file tells the next session less than a single revert of another file
-/// it has never heard of. Until v0.1.2 this was simply "the `max` most recent",
-/// so a file reverted four times in a row hid every earlier dead end while
-/// `dead_end_total` still counted it. Within that, recency decides.
+/// it has never heard of. Within that, recency decides.
 pub fn pick_dead_ends(paths: &[&str], max: usize) -> Vec<usize> {
     let mut chosen: Vec<usize> = Vec::new();
     for (i, p) in paths.iter().enumerate() {
@@ -381,7 +382,6 @@ struct OpenFailureRow {
     excerpt: Option<String>,
     ts_ms: i64,
     mentions: Option<String>,
-    signature: String,
 }
 
 /// Whether a later passing test run, of any signature, ran every test the
@@ -466,49 +466,8 @@ pub fn dead_end_evidence(
     Some((id, minus, plus))
 }
 
-/// Normalised form of a rule for recognising a restatement: letters and
-/// digits only, lower-cased, words separated by one space. "Do not modify the
-/// tests." and "do NOT modify the tests!" are one rule.
-fn rule_key(text: &str) -> String {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The rules a snapshot carries from the epoch's live rules (oldest first),
-/// and how many distinct rules there are.
-///
-/// A rule restated differs from the first statement only in case, spacing or
-/// punctuation ([`rule_key`]) is one rule, carried as first stated. When there
-/// are more than `max`, prohibitions and explicitly labelled rules are kept
-/// before requirements -- "do not modify the tests" is the rule a
-/// continuation can break without noticing -- and within a class the earliest
-/// stated wins. What is carried stays in the order it was stated.
-pub fn pick_constraints(all: Vec<ConstraintView>, max: usize) -> (Vec<ConstraintView>, u32) {
-    let mut distinct: Vec<ConstraintView> = Vec::new();
-    for c in all {
-        let key = rule_key(&c.text);
-        if !distinct.iter().any(|d| rule_key(&d.text) == key) {
-            distinct.push(c);
-        }
-    }
-    let total = distinct.len() as u32;
-    let class = |c: &ConstraintView| match c.kind {
-        ConstraintKind::Prohibition | ConstraintKind::Labelled => 0,
-        ConstraintKind::Requirement => 1,
-    };
-    let mut order: Vec<usize> = (0..distinct.len()).collect();
-    order.sort_by_key(|&i| (class(&distinct[i]), i));
-    let mut keep: Vec<usize> = order.into_iter().take(max).collect();
-    keep.sort_unstable();
-    let kept = keep.into_iter().map(|i| distinct[i].clone()).collect();
-    (kept, total)
-}
-
 /// Files in an installed, generated or cache directory: a dependency's
-/// source, a virtualenv, a build tree. Reading them is how an agent looks
+/// source, a virtualenv, a build tree; and lock files. Reading them is how an agent looks
 /// something up, not what the task is about, and they rank below every
 /// project file (`rank`).
 pub fn is_incidental(path: &str) -> bool {
@@ -516,7 +475,19 @@ pub fn is_incidental(path: &str) -> bool {
         return true;
     }
     let comps: Vec<&str> = path.split(['/', '\\']).collect();
-    comps.contains(&".venv")
+    const LOCKS: &[&str] = &[
+        "Cargo.lock",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "poetry.lock",
+        "uv.lock",
+        "go.sum",
+        "Gemfile.lock",
+        "composer.lock",
+    ];
+    comps.last().is_some_and(|name| LOCKS.contains(name))
+        || comps.contains(&".venv")
         || comps
             .windows(2)
             .any(|w| w[0] == "target" && matches!(w[1], "debug" | "release" | "doc" | "tmp"))
@@ -538,7 +509,6 @@ pub struct IntentRow {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Intents {
     pub root: Option<IntentView>,
-    pub subtask: Option<IntentView>,
     pub latest: Option<IntentView>,
 }
 
@@ -555,7 +525,7 @@ pub fn user_text(stored: &str) -> String {
     crate::intent::normalize_prompt(&crate::prompt::typed_first(crate::prompt::authored(stored)))
 }
 
-/// Selects the objective, the subtask and the latest message from an epoch's
+/// Selects the objective and the latest message from an epoch's
 /// intent rows (all of them, superseded included, in id order).
 ///
 /// For rows the current reducer wrote, this is exactly "the live row of each
@@ -591,39 +561,22 @@ pub fn select_intents(rows: &[IntentRow]) -> Intents {
                 .map(view)
                 .find(|v| v.text.chars().count() >= crate::intent::ROOT_MIN_CHARS)
         });
-    let subtask = of(IntentLevel::Subtask)
-        .filter(|(r, v)| r.live && !v.text.is_empty())
-        .map(|(_, v)| v)
-        .next_back();
     let latest = of(IntentLevel::Latest)
         .filter(|(_, v)| v.text.chars().count() >= crate::intent::LATEST_MIN_CHARS)
         .map(|(_, v)| v)
         .next_back();
-    Intents {
-        root,
-        subtask,
-        latest,
-    }
-}
-
-/// Builds the snapshot for `session_id`'s current epoch.
-pub fn build(
-    conn: &Connection,
-    session_id: &str,
-    meta: &SnapshotMeta,
-) -> rusqlite::Result<Snapshot> {
-    build_epoch(conn, session_id, session_epoch(conn, session_id)?, meta)
+    Intents { root, latest }
 }
 
 /// Builds the snapshot for one epoch of `session_id`.
 // Row tuples are wide by nature here; naming each one would not make the
 // selection rules clearer.
 #[allow(clippy::type_complexity)]
-pub fn build_epoch(
+pub fn build(
     conn: &Connection,
     session_id: &str,
     epoch: i64,
-    meta: &SnapshotMeta,
+    now_ms: i64,
 ) -> rusqlite::Result<Snapshot> {
     let project_id = session_project(conn, session_id)?.unwrap_or_default();
     let root_path: Option<PathBuf> = project_root(conn, &project_id)?;
@@ -646,67 +599,9 @@ pub fn build_epoch(
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let Intents {
-        root,
-        subtask,
-        latest,
-    } = select_intents(&rows);
-
-    let shown: Vec<&str> = root
-        .iter()
-        .chain(subtask.iter())
-        .map(|v: &IntentView| v.text.as_str())
-        .collect();
-    let earlier = earlier_message(conn, sid, epoch, latest.as_ref(), &shown)?;
-
-    // Constraints (schema v3). Oldest first: the order the user stated them in
-    // is the only ordering the log supports, and a later sentence never
-    // silently outranks an earlier one.
-    //
-    // Rejections (`constraint::is_rejection_cue`) are kept apart: they are the
-    // user ruling a route out, not a rule for the work, and they do not take
-    // one of the rules' slots.
-    let all_constraints: Vec<ConstraintView> = conn
-        .prepare_cached(
-            "SELECT id, text, kind, cue, prompt_ordinal, created_ms FROM constraints \
-             WHERE session_id = ?1 AND epoch = ?2 AND superseded_ms IS NULL \
-             ORDER BY id",
-        )?
-        .query_map(params![sid, epoch], |r| {
-            let kind: String = r.get(2)?;
-            Ok(ConstraintView {
-                id: r.get(0)?,
-                text: r.get(1)?,
-                kind: ConstraintKind::parse(&kind).unwrap_or(ConstraintKind::Requirement),
-                cue: r.get(3)?,
-                prompt_ordinal: r.get(4)?,
-                ts_ms: r.get(5)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let (mut rejections, constraints): (Vec<ConstraintView>, Vec<ConstraintView>) = all_constraints
-        .into_iter()
-        .partition(|c| crate::constraint::is_rejection_cue(&c.cue));
-    let (constraints, constraint_total) = pick_constraints(constraints, CONSTRAINTS_MAX);
-    let rejection_total = rejections.len() as u32;
-    rejections.truncate(REJECTIONS_MAX);
+    let Intents { root, latest } = select_intents(&rows);
 
     let git = root_path.as_deref().and_then(git::head_info);
-    let edit_count: i64 = conn
-        .prepare_cached("SELECT COUNT(*) FROM edits WHERE session_id = ?1 AND epoch = ?2")?
-        .query_row(params![sid, epoch], |r| r.get(0))?;
-    let last_test = conn
-        .prepare_cached(
-            "SELECT id FROM commands WHERE session_id = ?1 AND epoch = ?2 AND kind = 'test' \
-             ORDER BY ts_ms DESC, id DESC LIMIT 1",
-        )?
-        .query_row(params![sid, epoch], |r| r.get::<_, i64>(0))
-        .optional()?;
-    let last_test = match last_test {
-        Some(id) => command_ref(conn, id)?,
-        None => None,
-    };
-
     // Active failure: most recent FAIL not followed by a PASS of the same signature.
     const OPEN_FAILURE: &str = "FROM commands c WHERE c.session_id = ?1 AND c.epoch = ?2 \
          AND c.kind IN ('test', 'build', 'lint') AND c.outcome = 'FAIL' \
@@ -715,7 +610,7 @@ pub fn build_epoch(
            AND (d.ts_ms > c.ts_ms OR (d.ts_ms = c.ts_ms AND d.id > c.id)))";
     let open_rows: Vec<OpenFailureRow> = conn
         .prepare_cached(&format!(
-            "SELECT c.id, c.kind, c.command_text, c.exit_code, c.excerpt, c.ts_ms, c.mentioned_paths, c.signature \
+            "SELECT c.id, c.kind, c.command_text, c.exit_code, c.excerpt, c.ts_ms, c.mentioned_paths \
              {OPEN_FAILURE} ORDER BY c.ts_ms DESC, c.id DESC"
         ))?
         .query_map(params![sid, epoch], |r| {
@@ -727,7 +622,6 @@ pub fn build_epoch(
                 excerpt: r.get(4)?,
                 ts_ms: r.get(5)?,
                 mentions: r.get(6)?,
-                signature: r.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -747,41 +641,20 @@ pub fn build_epoch(
         .into_iter()
         .filter(|f| !closed_by_covering_pass(f, &passes))
         .collect();
-    let failing_count = {
-        let mut sigs: Vec<&str> = open_rows.iter().map(|f| f.signature.as_str()).collect();
-        sigs.sort_unstable();
-        sigs.dedup();
-        sigs.len() as i64
-    };
-    let failure_row = open_rows.into_iter().next().map(|f| {
-        (
-            f.id,
-            f.kind,
-            f.command,
-            f.exit_code,
-            f.excerpt,
-            f.ts_ms,
-            f.mentions,
-        )
-    });
-    let mut failure_mentions: Vec<serde_json::Value> = Vec::new();
-    let failure = failure_row.map(|(id, kind, command, exit_code, excerpt, ts_ms, mentions)| {
-        failure_mentions = mentions
+    let failure = open_rows.into_iter().next().map(|f| FailureView {
+        id: f.id,
+        kind: CommandKind::parse(&f.kind).unwrap_or(CommandKind::Test),
+        command: shell::display_command(&f.command).to_string(),
+        exit_code: f.exit_code,
+        excerpt: f
+            .excerpt
+            .map(|e| e.lines().map(str::to_string).collect())
+            .unwrap_or_default(),
+        ts_ms: f.ts_ms,
+        mentions: f
+            .mentions
             .and_then(|m| serde_json::from_str(&m).ok())
-            .unwrap_or_default();
-        FailureView {
-            id,
-            kind: CommandKind::parse(&kind).unwrap_or(CommandKind::Test),
-            // The capsule quotes this under a character cap and cuts from the
-            // right; a leading `cd "<absolute path>" &&` would spend the whole
-            // allowance before naming the runner.
-            command: shell::display_command(&command).to_string(),
-            exit_code,
-            excerpt: excerpt
-                .map(|e| e.lines().map(str::to_string).collect())
-                .unwrap_or_default(),
-            ts_ms,
-        }
+            .unwrap_or_default(),
     });
 
     let tests = test_statuses(conn, sid, epoch)?;
@@ -793,11 +666,10 @@ pub fn build_epoch(
              FROM dead_ends WHERE session_id = ?1 AND epoch = ?2 AND reapplied = 0 \
              AND resolved_ms <= ?3 ORDER BY resolved_ms DESC, id DESC",
         )?
-        .query_map(params![sid, epoch, meta.created_ms], |r| {
+        .query_map(params![sid, epoch, now_ms], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let dead_end_total = dead_rows.len() as u32;
     let chosen = pick_dead_ends(
         &dead_rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
         DEAD_ENDS_MAX,
@@ -855,63 +727,30 @@ pub fn build_epoch(
         });
     }
 
-    // Recent attempts: latest ACTIVE edit per path, excluding dead-end paths.
-    let attempt_rows: Vec<(i64, String, Option<u32>, Option<u32>, i64, Option<String>)> = conn
+    // Working files. Evidence comes first: a file with a dead end or a live
+    // edit, or named by the check that still fails, is pinned, and the rest
+    // are ranked by `working_score`.
+    let live: Vec<String> = conn
         .prepare_cached(
-            "SELECT e.id, e.path, e.lines_added, e.lines_removed, e.ts_ms, e.agent_id FROM edits e \
-             WHERE e.session_id = ?1 AND e.epoch = ?2 AND e.status = 'ACTIVE' AND e.id = \
-               (SELECT MAX(x.id) FROM edits x WHERE x.session_id = e.session_id AND x.epoch = e.epoch \
-                AND x.path = e.path AND x.status = 'ACTIVE') \
-             ORDER BY e.ts_ms DESC, e.id DESC",
+            "SELECT DISTINCT path FROM edits WHERE session_id = ?1 AND epoch = ?2 AND status = 'ACTIVE'",
         )?
-        .query_map(params![sid, epoch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+        .query_map(params![sid, epoch], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    // Workspace files first, most recent first within each group; see `rank`
-    // for why edits outside the workspace go last.
-    let mut attempt_rows: Vec<_> = attempt_rows
-        .into_iter()
-        .filter(|row| !dead_ends.iter().any(|d| d.path == row.1))
+    // Only the failure nothing has cleared: a file that a check named hours
+    // ago and that has passed since is not where the work is (D170).
+    let failing: std::collections::HashSet<&str> = failure
+        .iter()
+        .flat_map(|f| f.mentions.iter().map(|m| m.path.as_str()))
         .collect();
-    attempt_rows.sort_by_key(|row| (is_outside_workspace(&row.1), is_incidental(&row.1)));
-    let mut attempts = Vec::new();
-    for (edit_id, path, added, removed, ts_ms, agent) in attempt_rows {
-        if attempts.len() >= ATTEMPTS_MAX {
-            break;
-        }
-        let after_id = conn
-            .prepare_cached(
-                "SELECT id FROM commands WHERE session_id = ?1 AND epoch = ?2 AND kind IN ('test', 'build') \
-                 AND ts_ms > ?3 ORDER BY ts_ms, id LIMIT 1",
-            )?
-            .query_row(params![sid, epoch, ts_ms], |r| r.get::<_, i64>(0))
-            .optional()?;
-        let afterward = match after_id {
-            Some(id) => command_ref(conn, id)?,
-            None => None,
-        };
-        attempts.push(AttemptView {
-            edit_id,
-            path,
-            subagent: agent.is_some(),
-            added,
-            removed,
-            ts_ms,
-            afterward,
-        });
-    }
-
-    // Working files (§16.2). Evidence comes first: a file the capsule already
-    // talks about (a dead end, a live attempt, a path named in the failing
-    // output) is pinned, and the rest are ranked by `working_score`.
     let pinned: std::collections::HashSet<&str> = dead_ends
         .iter()
         .map(|d| d.path.as_str())
-        .chain(attempts.iter().map(|a| a.path.as_str()))
-        .chain(failure_mentions.iter().filter_map(|m| m["path"].as_str()))
+        .chain(live.iter().map(String::as_str))
+        .chain(failing.iter().copied())
         .collect();
     let mut stats: Vec<FileStat> = conn
         .prepare_cached(
-            "SELECT path, edits, reads, in_failure, last_touch_ms, first_touch_ms \
+            "SELECT path, edits, reads, first_touch_ms \
              FROM file_stats WHERE session_id = ?1 AND epoch = ?2",
         )?
         .query_map(params![sid, epoch], |r| {
@@ -919,8 +758,8 @@ pub fn build_epoch(
                 path: r.get(0)?,
                 edits: r.get::<_, i64>(1)? as u32,
                 reads: r.get::<_, i64>(2)? as u32,
-                in_failure: r.get::<_, i64>(3)? != 0,
-                first_touch_ms: r.get(5)?,
+                in_failure: false,
+                first_touch_ms: r.get(3)?,
                 pinned: false,
                 outside: false,
                 incidental: false,
@@ -931,6 +770,7 @@ pub fn build_epoch(
         stats.retain(|s| paths::resolve(&s.path, root).exists());
     }
     for s in &mut stats {
+        s.in_failure = failing.contains(s.path.as_str());
         s.pinned = pinned.contains(s.path.as_str());
         s.outside = is_outside_workspace(&s.path);
         s.incidental = is_incidental(&s.path);
@@ -947,86 +787,19 @@ pub fn build_epoch(
         })
         .collect();
 
-    // Next known target.
-    let mut next_target = None;
-    if let Some(f) = &failure {
-        for m in &failure_mentions {
-            let (Some(path), Some(line)) = (m["path"].as_str(), m["line"].as_u64()) else {
-                continue;
-            };
-            let raw = m["raw"].as_str().unwrap_or(path);
-            if f.excerpt.iter().any(|l| l.contains(raw)) {
-                next_target = Some(NextTarget {
-                    rule: "failure-location",
-                    target: format!("{path}:{line}"),
-                    source: format!("commands:{}", f.id),
-                });
-                break;
-            }
-        }
-    }
-    if next_target.is_none() {
-        // The most recent live edit to a project file; an edit outside the
-        // workspace (an auto-memory note) or in a dependency or build tree only
-        // when there is no such edit. The agent's last write is often a note
-        // about the work, not the work.
-        let live: Vec<(i64, String)> = conn
-            .prepare_cached(
-                "SELECT id, path FROM edits WHERE session_id = ?1 AND epoch = ?2 AND status = 'ACTIVE' \
-                 ORDER BY ts_ms DESC, id DESC",
-            )?
-            .query_map(params![sid, epoch], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        next_target = live
-            .iter()
-            .min_by_key(|(_, path)| (is_outside_workspace(path), is_incidental(path)))
-            .map(|(id, path)| NextTarget {
-                rule: "last-active-edit",
-                target: path.clone(),
-                source: format!("edits:{id}"),
-            });
-    }
-
     Ok(Snapshot {
-        checkpoint_id: meta.checkpoint_id.clone(),
-        created_ms: meta.created_ms,
-        trigger: meta.trigger,
-        partial: meta.partial,
-        preview: meta.preview,
-        restore: meta.restore,
-        session_id: sid.to_string(),
-        project_id,
-        epoch,
         root,
-        constraints,
-        constraint_total,
-        rejections,
-        rejection_total,
-        subtask,
         latest,
-        earlier,
         git,
-        edit_count: edit_count as u32,
-        last_test,
         failure,
-        failing_count: failing_count as u32,
         tests,
         dead_ends,
-        dead_end_total,
-        attempts,
         working_files,
-        next_target,
-        tz_offset_secs: meta.tz_offset_secs,
     })
 }
 
-/// Whether the session's current epoch has anything worth checkpointing
-/// (§15.2 step 4): a ROOT, a stated constraint, a command, or an edit.
-pub fn has_state(conn: &Connection, session_id: &str) -> rusqlite::Result<bool> {
-    epoch_has_state(conn, session_id, session_epoch(conn, session_id)?)
-}
-
-/// [`has_state`] for one epoch.
+/// Whether an epoch holds anything worth handing over: a ROOT, a stated
+/// constraint, a command, or an edit.
 pub fn epoch_has_state(conn: &Connection, session_id: &str, epoch: i64) -> rusqlite::Result<bool> {
     conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM intents WHERE session_id = ?1 AND epoch = ?2 AND level = 'ROOT' AND superseded_ms IS NULL) \
@@ -1082,41 +855,6 @@ mod tests {
             None
         );
         assert_eq!(dead_end_evidence(&[]), None);
-    }
-
-    fn rule(id: i64, text: &str, kind: ConstraintKind) -> ConstraintView {
-        ConstraintView {
-            id,
-            text: text.into(),
-            kind,
-            cue: String::new(),
-            prompt_ordinal: id,
-            ts_ms: id,
-        }
-    }
-
-    #[test]
-    fn constraints_are_deduplicated_prioritised_and_kept_in_order() {
-        use ConstraintKind::*;
-        let all = vec![
-            rule(1, "You must keep the API.", Requirement),
-            rule(2, "Do not modify the tests.", Prohibition),
-            rule(3, "You must use the logger.", Requirement),
-            rule(4, "do NOT modify the tests!", Prohibition),
-            rule(5, "You must add type hints.", Requirement),
-            rule(6, "Constraint: stay on Python 3.9.", Labelled),
-        ];
-        let (kept, total) = pick_constraints(all.clone(), 3);
-        assert_eq!(total, 5);
-        let ids: Vec<i64> = kept.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [1, 2, 6]);
-        // Room for everything: every distinct rule, in order.
-        let (kept, _) = pick_constraints(all, 10);
-        let ids: Vec<i64> = kept.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [1, 2, 3, 5, 6]);
-        // Nothing to pick.
-        let (kept, total) = pick_constraints(Vec::new(), 3);
-        assert!(kept.is_empty() && total == 0);
     }
 
     #[test]
@@ -1207,7 +945,6 @@ mod tests {
         ];
         let got = select_intents(&rows);
         assert_eq!(got.root.map(|r| r.id), Some(1));
-        assert_eq!(got.subtask.map(|r| r.id), Some(3));
         let latest = got.latest.expect("latest");
         assert_eq!((latest.id, latest.text.as_str()), (4, "then run the suite"));
         assert_eq!(select_intents(&[]), Intents::default());

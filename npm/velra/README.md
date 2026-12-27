@@ -1,12 +1,12 @@
 # velra
 
-**A local-first, deterministic continuation layer for Claude Code. Clear the context, keep the state, continue working.**
+**Move your work to a fresh Claude Code session, with evidence of what was
+done, what was checked and what is still open.**
 
-Velra records what a Claude Code session does and, when you run
-`velra restore` (0.1.2+), carries a small, bounded record of where the work
-stands into your next brand-new session. It also hands that record back to
-the same session after `/compact`. It never replays the conversation, calls
-no model, and never touches the network at runtime.
+Velra keeps a local record of your Claude Code sessions. In a new session, type
+`/pickup`: it gets your goal and rules, what was checked and what changed since,
+what is open, and the lines to read first. The old conversation is not
+reopened. No model is called and nothing leaves your machine.
 
 Full documentation: <https://github.com/aryanghai12/Velra>
 
@@ -14,21 +14,21 @@ Full documentation: <https://github.com/aryanghai12/Velra>
 
 ```bash
 npm install -g velra
-velra enable
+velra setup
 ```
 
 or without installing anything permanently:
 
 ```bash
-npx velra enable
+npx velra
 ```
 
 ## Use
 
 ```bash
-velra restore        # stage a previous session's state for your next new session
-velra status         # enabled? tracking? anything staged here?
-velra inspect        # preview the capsule; --trace <fact> shows where a fact was lost
+velra pickup         # what an earlier session left; /pickup in Claude Code
+velra set            # turn single parts on or off
+velra status         # enabled? tracking?
 velra doctor         # diagnose the installation
 ```
 

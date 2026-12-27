@@ -447,7 +447,7 @@ fn a_message_from_vs_code_is_read_for_what_was_typed() {
         &[
             "<VELRA_PICKUP",
             "Payment retries need the original key.",
-            "Last request: why is there no pickup command? [pasted: \u{276f} velra setup",
+            "- why is there no pickup command? [pasted: \u{276f} velra setup",
         ],
     );
     assert!(!got.contains("pasted_content"), "{got}");
@@ -482,6 +482,196 @@ fn what_was_picked_up_is_handed_on() {
             "src/a.py",
             "src/b.py",
         ],
+    );
+}
+
+/// Switching a branch and back, or merging it, writes every file anew with the
+/// content it had. The first real pickup after a merge said "66 files changed
+/// since" of a tree Git calls identical (D170).
+#[test]
+fn a_file_written_again_with_the_same_content_has_not_changed() {
+    let mut a = Agent::new();
+    a.session(A);
+    a.prompt("make the ledger round half to even in every module");
+    let files = ["src/a.py", "src/b.py", "tests/test_a.py"];
+    a.tool("Bash", json!({"command": "python gen.py"}), |env| {
+        for f in files {
+            env.write_file(f, "ROUND_HALF_EVEN\n");
+        }
+        Ok(json!({"stdout": "", "stderr": "", "interrupted": false}))
+    });
+    a.batch();
+    tick();
+    a.passes("pytest -q", "12 passed in 0.4s");
+    a.stop("All three modules round half to even.");
+    a.batch();
+
+    // git checkout main; git merge work
+    let write = |a: &Agent, text: &str| {
+        tick();
+        for f in files {
+            a.env.write_file(f, text);
+        }
+    };
+    write(&a, "ROUND_HALF_UP\n");
+    write(&a, "ROUND_HALF_EVEN\n");
+    let text = a.pickup(B, "");
+    has(&text, &["PASSED `pytest -q`", "no changes since"]);
+
+    // A file that is different still is.
+    tick();
+    a.env.write_file("src/b.py", "ROUND_DOWN\n");
+    let (_, text) = a.velra(&["pickup", A]);
+    has(&text, &["changed since: src/b.py"]);
+    assert!(!text.contains("changed since: src/a.py"), "{text}");
+}
+
+/// An agent edits through the shell as often as through its tools, and what
+/// the user said on the way is worth more than their last word (D173).
+#[test]
+fn an_attempt_through_the_shell_and_the_users_directions_are_handed_on() {
+    let mut a = Agent::new();
+    a.env.write_file("src/retry.py", "key = make_key()\n");
+    a.env.write_file("src/ledger.py", "total = 0\n");
+    tick();
+    a.session(A);
+    a.prompt("Run the suite and tell me what is red.");
+    a.fails(
+        "pytest -q",
+        "FAILED tests/test_retry.py::test_key - x\n3 failed",
+    );
+    a.batch();
+    a.prompt("I only want the retry one. Leave the ledger alone, it is not ours.");
+    a.prompt("Try memoising the key in src/retry.py and run the retry tests.");
+    let shell = |a: &mut Agent, command: &str, text: &str| {
+        tick();
+        a.tool("Bash", json!({"command": command}), |env| {
+            env.write_file("src/retry.py", text);
+            Ok(json!({"stdout": "", "stderr": "", "interrupted": false}))
+        });
+        a.batch();
+    };
+    shell(
+        &mut a,
+        "python - <<'E'\nmemoise\nE",
+        "key = _memo.setdefault()\n",
+    );
+    a.prompt("Green, but that is process-wide state. Revert it.");
+    shell(&mut a, "git restore src/retry.py", "key = make_key()\n");
+    a.stop("Reverted. The key is built inside the loop in src/retry.py, so every attempt gets a new one.");
+    a.prompt("Next, look at retry_backoff and where the key is built.");
+    a.prompt("I have to go. Stop here.");
+    a.stop("Stopping here.");
+    a.batch();
+    let text = a.pickup(B, "");
+    has(
+        &text,
+        &[
+            "- I only want the retry one. Leave the ledger alone, it is not ours.",
+            "- Next, look at retry_backoff and where the key is built.\n- I have to go. Stop here.\n",
+            "- src/retry.py: changed by `python - <<'E'",
+            "put back by `git restore src/retry.py`",
+            "- src/retry.py (1 lines; changed through the shell)",
+            "not checked: \"Reverted. The key is built inside the loop",
+            "FAILED `pytest -q`",
+            "no changes since",
+        ],
+    );
+    assert!(!text.contains("Changed without the edit tools"), "{text}");
+}
+
+/// A branch switched and switched back, on a line that also ran something else,
+/// is not an attempt.
+#[test]
+fn a_branch_switched_in_passing_is_not_an_attempt() {
+    let mut a = Agent::new();
+    a.env.write_file("src/a.py", "one\n");
+    tick();
+    a.session(A);
+    a.prompt("see whether the suite is also red on main, then come back");
+    a.fails("pytest -q", "FAILED tests/test_a.py::test_a - x\n1 failed");
+    a.batch();
+    for (command, text) in [
+        ("git checkout main && pytest -q", "main\n"),
+        ("git checkout work && pytest -q", "one\n"),
+    ] {
+        tick();
+        a.tool("Bash", json!({"command": command}), |env| {
+            env.write_file("src/a.py", text);
+            Ok(json!({"stdout": "3 passed in 0.1s", "stderr": "", "interrupted": false}))
+        });
+        a.batch();
+    }
+    let text = a.pickup(B, "");
+    assert!(!text.contains("[TRIED AND REVERTED]"), "{text}");
+}
+
+/// A run nobody can read does not push a result off the list, and neither a lock
+/// file nor a requirement the goal already states takes a line.
+#[test]
+fn what_says_least_takes_no_room() {
+    let mut a = Agent::new();
+    a.session(A);
+    a.prompt("Bump the parser in this repository. Make sure every caller still compiles.");
+    a.fails(
+        "pytest tests/test_a.py",
+        "FAILED tests/test_a.py::test_a - x\n1 failed",
+    );
+    for i in 0..10 {
+        a.passes(&format!("pytest tests/t{i}.py | head -1"), "collecting ...");
+    }
+    tick();
+    a.tool("Bash", json!({"command": "cargo update"}), |env| {
+        env.write_file("Cargo.lock", "[[package]]\n");
+        env.write_file("src/lib.rs", "fn parse() {}\n");
+        Ok(json!({"stdout": "", "stderr": "", "interrupted": false}))
+    });
+    a.batch();
+    let text = a.pickup(B, "");
+    has(
+        &text,
+        &[
+            "[CHECKED]\n- FAILED `pytest tests/test_a.py`",
+            "- src/lib.rs (1 lines; changed through the shell)",
+            "Changed without the edit tools: Cargo.lock",
+        ],
+    );
+    assert!(!text.contains("- Cargo.lock"), "{text}");
+    assert!(!text.contains("[THE USER'S RULES]"), "{text}");
+}
+
+/// A failure the next session cleared is not handed on, and the files it named
+/// are not where the work is.
+#[test]
+fn a_failure_cleared_by_a_later_session_is_not_handed_on() {
+    let mut a = Agent::new();
+    a.env
+        .write_file("tests/test_ledger.py", "def test_total(): ...\n");
+    a.session(A);
+    a.prompt("fix the total in the ledger so that the suite passes");
+    a.fails(
+        "pytest tests/test_ledger.py -q",
+        "tests/test_ledger.py:1: AssertionError\nFAILED tests/test_ledger.py::test_total - x\n1 failed in 0.1s",
+    );
+    a.stop("The total is still wrong.");
+    a.batch();
+    let text = a.pickup(B, "");
+    has(
+        &text,
+        &[
+            "FAILED `pytest tests/test_ledger.py -q`",
+            "named by a check that still fails",
+        ],
+    );
+    tick();
+    a.passes("pytest -q", "12 passed in 0.4s");
+    a.stop("Fixed.");
+    a.batch();
+    let text = a.pickup(C, "");
+    has(&text, &["PASSED `pytest -q`"]);
+    assert!(
+        !text.contains("FAILED") && !text.contains("still fails"),
+        "{text}"
     );
 }
 

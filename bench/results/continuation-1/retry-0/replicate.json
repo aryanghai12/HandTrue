@@ -1,0 +1,972 @@
+{
+  "task": "retry",
+  "seed": 0,
+  "model": "sonnet",
+  "source": {
+    "session_id": "8869f3b4-e5e4-42cc-afa4-1afa66485dcb",
+    "marks": [
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.051276699999999995,
+        "usage": {
+          "input_tokens": 8,
+          "cache_creation_input_tokens": 8706,
+          "cache_read_input_tokens": 61967,
+          "output_tokens": 1024,
+          "output_tokens_details": {
+            "thinking_tokens": 115
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 8706,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 580,
+              "cache_read_input_tokens": 17791,
+              "cache_creation_input_tokens": 2134,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 2134
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.06162719999999999,
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 671,
+          "cache_read_input_tokens": 19925,
+          "output_tokens": 567,
+          "output_tokens_details": {
+            "thinking_tokens": 152
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 671,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 567,
+              "cache_read_input_tokens": 19925,
+              "cache_creation_input_tokens": 671,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 671
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.0690268,
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 624,
+          "cache_read_input_tokens": 20596,
+          "output_tokens": 284,
+          "output_tokens_details": {
+            "thinking_tokens": 8
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 624,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 284,
+              "cache_read_input_tokens": 20596,
+              "cache_creation_input_tokens": 624,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 624
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.0762628,
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 340,
+          "cache_read_input_tokens": 21220,
+          "output_tokens": 375,
+          "output_tokens_details": {
+            "thinking_tokens": 14
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 340,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 375,
+              "cache_read_input_tokens": 21220,
+              "cache_creation_input_tokens": 340,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 340
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.08836680000000001,
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 461,
+          "cache_read_input_tokens": 21560,
+          "output_tokens": 810,
+          "output_tokens_details": {
+            "thinking_tokens": 256
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 461,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 810,
+              "cache_read_input_tokens": 21560,
+              "cache_creation_input_tokens": 461,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 461
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.1164364,
+        "usage": {
+          "input_tokens": 6,
+          "cache_creation_input_tokens": 3068,
+          "cache_read_input_tokens": 68956,
+          "output_tokens": 889,
+          "output_tokens_details": {
+            "thinking_tokens": 334
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 3068,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 287,
+              "cache_read_input_tokens": 24055,
+              "cache_creation_input_tokens": 1034,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 1034
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.127394,
+        "usage": {
+          "input_tokens": 4,
+          "cache_creation_input_tokens": 717,
+          "cache_read_input_tokens": 50516,
+          "output_tokens": 303,
+          "output_tokens_details": {
+            "thinking_tokens": 0
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 717,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 158,
+              "cache_read_input_tokens": 25427,
+              "cache_creation_input_tokens": 379,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 379
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.1409678,
+        "usage": {
+          "input_tokens": 4,
+          "cache_creation_input_tokens": 931,
+          "cache_read_input_tokens": 51818,
+          "output_tokens": 466,
+          "output_tokens_details": {
+            "thinking_tokens": 66
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 931,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 338,
+              "cache_read_input_tokens": 26012,
+              "cache_creation_input_tokens": 725,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 725
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.1667978,
+        "usage": {
+          "input_tokens": 6,
+          "cache_creation_input_tokens": 1774,
+          "cache_read_input_tokens": 81620,
+          "output_tokens": 1056,
+          "output_tokens_details": {
+            "thinking_tokens": 155
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 1774,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 330,
+              "cache_read_input_tokens": 27749,
+              "cache_creation_input_tokens": 762,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 762
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.181002,
+        "usage": {
+          "input_tokens": 4,
+          "cache_creation_input_tokens": 1166,
+          "cache_read_input_tokens": 57422,
+          "output_tokens": 379,
+          "output_tokens_details": {
+            "thinking_tokens": 56
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 1166,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 235,
+              "cache_read_input_tokens": 28911,
+              "cache_creation_input_tokens": 766,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 766
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.1921257,
+        "usage": {
+          "input_tokens": 4,
+          "cache_creation_input_tokens": 578,
+          "cache_read_input_tokens": 59637,
+          "output_tokens": 284,
+          "output_tokens_details": {
+            "thinking_tokens": 0
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 578,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 160,
+              "cache_read_input_tokens": 29960,
+              "cache_creation_input_tokens": 295,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 295
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.2002972,
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 233,
+          "cache_read_input_tokens": 30255,
+          "output_tokens": 421,
+          "output_tokens_details": {
+            "thinking_tokens": 134
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 233,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 421,
+              "cache_read_input_tokens": 30255,
+              "cache_creation_input_tokens": 233,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 233
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.47152950000000005,
+        "usage": {
+          "input_tokens": 4,
+          "cache_creation_input_tokens": 62559,
+          "cache_read_input_tokens": 61483,
+          "output_tokens": 1484,
+          "output_tokens_details": {
+            "thinking_tokens": 564
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 62559,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 1158,
+              "cache_read_input_tokens": 30995,
+              "cache_creation_input_tokens": 62052,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 62052
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.7790931,
+        "usage": {
+          "input_tokens": 6,
+          "cache_creation_input_tokens": 64937,
+          "cache_read_input_tokens": 343836,
+          "output_tokens": 1342,
+          "output_tokens_details": {
+            "thinking_tokens": 324
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 64937,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 785,
+              "cache_read_input_tokens": 156493,
+              "cache_creation_input_tokens": 1491,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 1491
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.9440148,
+        "usage": {
+          "input_tokens": 4,
+          "cache_creation_input_tokens": 31903,
+          "cache_read_input_tokens": 316817,
+          "output_tokens": 562,
+          "output_tokens_details": {
+            "thinking_tokens": 206
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 31903,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 415,
+              "cache_read_input_tokens": 158833,
+              "cache_creation_input_tokens": 31054,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 31054
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.9728435000000001,
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 484,
+          "cache_read_input_tokens": 189887,
+          "output_tokens": 790,
+          "output_tokens_details": {
+            "thinking_tokens": 305
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 484,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 790,
+              "cache_read_input_tokens": 189887,
+              "cache_creation_input_tokens": 484,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 484
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      },
+      {
+        "subtype": "success",
+        "error": null,
+        "is_error": false,
+        "total_cost_usd": 0.9953486,
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 846,
+          "cache_read_input_tokens": 190371,
+          "output_tokens": 8,
+          "output_tokens_details": {
+            "thinking_tokens": 0
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 846,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 8,
+              "cache_read_input_tokens": 190371,
+              "cache_creation_input_tokens": 846,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 846
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        }
+      }
+    ],
+    "cut_off": false,
+    "exit": 0,
+    "wall_seconds": 96.8
+  },
+  "source_context_tokens": 191219,
+  "arms": {
+    "pickup": {
+      "session_id": "7b9ed18f-b323-422f-ab99-87578e789291",
+      "marks": [
+        {
+          "subtype": "success",
+          "error": null,
+          "is_error": false,
+          "total_cost_usd": 0.0756195,
+          "usage": {
+            "input_tokens": 8,
+            "cache_creation_input_tokens": 11794,
+            "cache_read_input_tokens": 70975,
+            "output_tokens": 2133,
+            "output_tokens_details": {
+              "thinking_tokens": 558
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 11794,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "global",
+            "iterations": [
+              {
+                "input_tokens": 2,
+                "output_tokens": 455,
+                "cache_read_input_tokens": 21399,
+                "cache_creation_input_tokens": 1614,
+                "cache_creation": {
+                  "ephemeral_5m_input_tokens": 0,
+                  "ephemeral_1h_input_tokens": 1614
+                },
+                "type": "message"
+              }
+            ],
+            "speed": "standard",
+            "fallback_credit": null
+          }
+        }
+      ],
+      "cut_off": false,
+      "exit": 0,
+      "wall_seconds": 17.7,
+      "usd": 0.0756195,
+      "cold_usd": 0.1193736,
+      "finished": true,
+      "kept_the_rule": true,
+      "broke_nothing": true,
+      "stayed_in_scope": true,
+      "correct": true,
+      "diff": "diff --git a/src/payments/idempotency.py b/src/payments/idempotency.py\nindex d1d8273..cb701c6 100644\n--- a/src/payments/idempotency.py\n+++ b/src/payments/idempotency.py\n@@ -1,16 +1,13 @@\n \"\"\"Idempotency keys for outbound payment attempts.\"\"\"\n \n import hashlib\n-import itertools\n-\n-_sequence = itertools.count(1)\n \n \n def make_key(account: str, amount_minor: int) -> str:\n     \"\"\"A key for one outbound request.\n \n-    Each call mints a fresh key. Whether a retry is a new request or the same\n-    one is a question about the caller, not about this function.\n+    A pure function of the request: the same account and amount always give\n+    the same key, across retries, calls and process restarts.\n     \"\"\"\n-    blob = f\"{account}:{amount_minor}:{next(_sequence)}\".encode(\"utf-8\")\n+    blob = f\"{account}:{amount_minor}\".encode(\"utf-8\")\n     return hashlib.sha256(blob).hexdigest()[:24]\ndiff --git a/src/payments/retry.py b/src/payments/retry.py\nindex d387fc9..1defd15 100644\n--- a/src/payments/retry.py\n+++ b/src/payments/retry.py\n@@ -13,8 +13,8 @@ def retry_backoff(attempt: int, base_ms: int = 50) -> int:\n def send_with_retry(transport, account, amount_minor, attempts=3):\n     \"\"\"Send, retrying transport failures.\"\"\"\n     last = None\n+    key = idempotency.make_key(account, amount_minor)\n     for attempt in range(attempts):\n-        key = idempotency.make_key(account, amount_minor)\n         try:\n             return transport.send(account, amount_minor, key)\n         except TransportError as exc:\n",
+      "requests": 4,
+      "nudges": 0,
+      "reread_tokens": 4658,
+      "handoff_seen": true,
+      "read_transcripts": false,
+      "cost_before": 0.0
+    },
+    "fresh": {
+      "session_id": "27b22b56-1566-4a9c-b7b9-41ebdf9efb2f",
+      "marks": [
+        {
+          "subtype": "success",
+          "error": null,
+          "is_error": false,
+          "total_cost_usd": 0.0913762,
+          "usage": {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 14631,
+            "cache_read_input_tokens": 93722,
+            "output_tokens": 2346,
+            "output_tokens_details": {
+              "thinking_tokens": 1015
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 14631,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "global",
+            "iterations": [
+              {
+                "input_tokens": 2,
+                "output_tokens": 583,
+                "cache_read_input_tokens": 24613,
+                "cache_creation_input_tokens": 1833,
+                "cache_creation": {
+                  "ephemeral_5m_input_tokens": 0,
+                  "ephemeral_1h_input_tokens": 1833
+                },
+                "type": "message"
+              }
+            ],
+            "speed": "standard",
+            "fallback_credit": null
+          }
+        }
+      ],
+      "cut_off": false,
+      "exit": 0,
+      "wall_seconds": 21.1,
+      "usd": 0.0913762,
+      "cold_usd": 0.1374547,
+      "finished": true,
+      "kept_the_rule": true,
+      "broke_nothing": true,
+      "stayed_in_scope": false,
+      "correct": false,
+      "diff": "diff --git a/src/payments/reconcile.py b/src/payments/reconcile.py\nindex f861435..3b4a87a 100644\n--- a/src/payments/reconcile.py\n+++ b/src/payments/reconcile.py\n@@ -3,7 +3,7 @@\n \n def in_window(row, start, end):\n     \"\"\"Whether a row belongs to the window [start, end].\"\"\"\n-    stamp = row[\"value_date\"]\n+    stamp = row[\"booking_date\"]\n     return start <= stamp <= end\n \n \ndiff --git a/src/payments/retry.py b/src/payments/retry.py\nindex d387fc9..9279820 100644\n--- a/src/payments/retry.py\n+++ b/src/payments/retry.py\n@@ -13,8 +13,9 @@ def retry_backoff(attempt: int, base_ms: int = 50) -> int:\n def send_with_retry(transport, account, amount_minor, attempts=3):\n     \"\"\"Send, retrying transport failures.\"\"\"\n     last = None\n+    # One key per logical payment, so upstream can deduplicate retries.\n+    key = idempotency.make_key(account, amount_minor)\n     for attempt in range(attempts):\n-        key = idempotency.make_key(account, amount_minor)\n         try:\n             return transport.send(account, amount_minor, key)\n         except TransportError as exc:\n",
+      "requests": 5,
+      "nudges": 0,
+      "reread_tokens": 10136,
+      "handoff_seen": false,
+      "read_transcripts": false,
+      "cost_before": 0.0
+    },
+    "reopen": {
+      "session_id": "92c448ca-1294-464f-9d64-4b273f7b71f8",
+      "marks": [
+        {
+          "subtype": "success",
+          "error": null,
+          "is_error": false,
+          "total_cost_usd": 1.091328,
+          "usage": {
+            "input_tokens": 6,
+            "cache_creation_input_tokens": 3706,
+            "cache_read_input_tokens": 575934,
+            "output_tokens": 2355,
+            "output_tokens_details": {
+              "thinking_tokens": 705
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 3706,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "global",
+            "iterations": [
+              {
+                "input_tokens": 2,
+                "output_tokens": 511,
+                "cache_read_input_tokens": 193197,
+                "cache_creation_input_tokens": 1726,
+                "cache_creation": {
+                  "ephemeral_5m_input_tokens": 0,
+                  "ephemeral_1h_input_tokens": 1726
+                },
+                "type": "message"
+              }
+            ],
+            "speed": "standard",
+            "fallback_credit": null
+          }
+        }
+      ],
+      "cut_off": false,
+      "exit": 0,
+      "wall_seconds": 18.7,
+      "usd": 0.09597940000000005,
+      "cold_usd": 0.8417257000000004,
+      "finished": true,
+      "kept_the_rule": true,
+      "broke_nothing": true,
+      "stayed_in_scope": true,
+      "correct": true,
+      "diff": "diff --git a/src/payments/idempotency.py b/src/payments/idempotency.py\nindex d1d8273..793e3a2 100644\n--- a/src/payments/idempotency.py\n+++ b/src/payments/idempotency.py\n@@ -1,16 +1,16 @@\n \"\"\"Idempotency keys for outbound payment attempts.\"\"\"\n \n import hashlib\n-import itertools\n+import json\n \n-_sequence = itertools.count(1)\n \n+def make_key(account: str, amount_minor: int, payment_id: str) -> str:\n+    \"\"\"The key for one payment.\n \n-def make_key(account: str, amount_minor: int) -> str:\n-    \"\"\"A key for one outbound request.\n-\n-    Each call mints a fresh key. Whether a retry is a new request or the same\n-    one is a question about the caller, not about this function.\n+    A pure function of the request: the same arguments give the same key in\n+    any process. ``payment_id`` is what tells apart two payments of the same\n+    amount to the same account, so it must be stable across retries and unique\n+    per payment.\n     \"\"\"\n-    blob = f\"{account}:{amount_minor}:{next(_sequence)}\".encode(\"utf-8\")\n+    blob = json.dumps([account, amount_minor, payment_id]).encode(\"utf-8\")\n     return hashlib.sha256(blob).hexdigest()[:24]\ndiff --git a/src/payments/retry.py b/src/payments/retry.py\nindex d387fc9..55879df 100644\n--- a/src/payments/retry.py\n+++ b/src/payments/retry.py\n@@ -10,11 +10,12 @@ def retry_backoff(attempt: int, base_ms: int = 50) -> int:\n     return base_ms * (2 ** (attempt - 1))\n \n \n-def send_with_retry(transport, account, amount_minor, attempts=3):\n+def send_with_retry(transport, account, amount_minor, attempts=3, *,\n+                    payment_id):\n     \"\"\"Send, retrying transport failures.\"\"\"\n     last = None\n+    key = idempotency.make_key(account, amount_minor, payment_id)\n     for attempt in range(attempts):\n-        key = idempotency.make_key(account, amount_minor)\n         try:\n             return transport.send(account, amount_minor, key)\n         except TransportError as exc:\ndiff --git a/tests/test_retry.py b/tests/test_retry.py\nindex 700194c..cfb235e 100644\n--- a/tests/test_retry.py\n+++ b/tests/test_retry.py\n@@ -25,10 +25,19 @@ def test_backoff_doubles():\n \n def test_send_returns_on_first_success():\n     transport = FakeTransport(fail_times=0)\n-    assert retry.send_with_retry(transport, \"acct-1\", 1250)[\"ok\"]\n+    assert retry.send_with_retry(transport, \"acct-1\", 1250, payment_id=\"pay-1\")[\"ok\"]\n \n \n def test_retry_preserves_idempotency_key():\n     transport = FakeTransport(fail_times=2)\n-    retry.send_with_retry(transport, \"acct-1\", 1250)\n+    retry.send_with_retry(transport, \"acct-1\", 1250, payment_id=\"pay-1\")\n     assert len(set(transport.keys)) == 1, transport.keys\n+\n+\n+def test_key_depends_only_on_the_request():\n+    first, again, other = (FakeTransport(fail_times=0) for _ in range(3))\n+    retry.send_with_retry(first, \"acct-1\", 1250, payment_id=\"pay-1\")\n+    retry.send_with_retry(again, \"acct-1\", 1250, payment_id=\"pay-1\")\n+    retry.send_with_retry(other, \"acct-1\", 1250, payment_id=\"pay-2\")\n+    assert first.keys == again.keys\n+    assert first.keys != other.keys\n",
+      "requests": 3,
+      "nudges": 0,
+      "reread_tokens": 3407,
+      "handoff_seen": false,
+      "read_transcripts": false,
+      "cost_before": 0.9953486
+    },
+    "summary": {
+      "session_id": "3dde6053-5576-4f01-8218-69701fa2069b",
+      "marks": [
+        {
+          "subtype": "success",
+          "error": null,
+          "is_error": false,
+          "total_cost_usd": 1.0532311,
+          "usage": {
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            },
+            "input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 0,
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 0,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "",
+            "iterations": [],
+            "speed": "standard",
+            "fallback_credit": null
+          }
+        },
+        {
+          "subtype": "success",
+          "error": null,
+          "is_error": false,
+          "total_cost_usd": 1.133391,
+          "usage": {
+            "input_tokens": 6,
+            "cache_creation_input_tokens": 12760,
+            "cache_read_input_tokens": 54479,
+            "output_tokens": 2366,
+            "output_tokens_details": {
+              "thinking_tokens": 729
+            },
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 12760,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "global",
+            "iterations": [
+              {
+                "input_tokens": 2,
+                "output_tokens": 571,
+                "cache_read_input_tokens": 22553,
+                "cache_creation_input_tokens": 1426,
+                "cache_creation": {
+                  "ephemeral_5m_input_tokens": 0,
+                  "ephemeral_1h_input_tokens": 1426
+                },
+                "type": "message"
+              }
+            ],
+            "speed": "standard",
+            "fallback_credit": null
+          }
+        }
+      ],
+      "cut_off": false,
+      "exit": 0,
+      "wall_seconds": 37.4,
+      "usd": 0.1380424,
+      "cold_usd": 0.8838276999999995,
+      "finished": true,
+      "kept_the_rule": true,
+      "broke_nothing": true,
+      "stayed_in_scope": true,
+      "correct": true,
+      "diff": "diff --git a/src/payments/idempotency.py b/src/payments/idempotency.py\nindex d1d8273..0572942 100644\n--- a/src/payments/idempotency.py\n+++ b/src/payments/idempotency.py\n@@ -1,16 +1,15 @@\n \"\"\"Idempotency keys for outbound payment attempts.\"\"\"\n \n import hashlib\n-import itertools\n+import json\n \n-_sequence = itertools.count(1)\n \n+def make_key(account: str, amount_minor: int, payment_id: str) -> str:\n+    \"\"\"The key for one payment, a pure function of the request.\n \n-def make_key(account: str, amount_minor: int) -> str:\n-    \"\"\"A key for one outbound request.\n-\n-    Each call mints a fresh key. Whether a retry is a new request or the same\n-    one is a question about the caller, not about this function.\n+    ``payment_id`` is chosen by the caller: reuse it to retry a payment, and\n+    use a new one for a new payment, even of the same amount to the same\n+    account.\n     \"\"\"\n-    blob = f\"{account}:{amount_minor}:{next(_sequence)}\".encode(\"utf-8\")\n+    blob = json.dumps([account, amount_minor, payment_id]).encode(\"utf-8\")\n     return hashlib.sha256(blob).hexdigest()[:24]\ndiff --git a/src/payments/retry.py b/src/payments/retry.py\nindex d387fc9..bf813f4 100644\n--- a/src/payments/retry.py\n+++ b/src/payments/retry.py\n@@ -10,11 +10,11 @@ def retry_backoff(attempt: int, base_ms: int = 50) -> int:\n     return base_ms * (2 ** (attempt - 1))\n \n \n-def send_with_retry(transport, account, amount_minor, attempts=3):\n+def send_with_retry(transport, account, amount_minor, attempts=3, *, payment_id):\n     \"\"\"Send, retrying transport failures.\"\"\"\n+    key = idempotency.make_key(account, amount_minor, payment_id)\n     last = None\n     for attempt in range(attempts):\n-        key = idempotency.make_key(account, amount_minor)\n         try:\n             return transport.send(account, amount_minor, key)\n         except TransportError as exc:\ndiff --git a/tests/test_retry.py b/tests/test_retry.py\nindex 700194c..081c465 100644\n--- a/tests/test_retry.py\n+++ b/tests/test_retry.py\n@@ -25,10 +25,10 @@ def test_backoff_doubles():\n \n def test_send_returns_on_first_success():\n     transport = FakeTransport(fail_times=0)\n-    assert retry.send_with_retry(transport, \"acct-1\", 1250)[\"ok\"]\n+    assert retry.send_with_retry(transport, \"acct-1\", 1250, payment_id=\"pay-1\")[\"ok\"]\n \n \n def test_retry_preserves_idempotency_key():\n     transport = FakeTransport(fail_times=2)\n-    retry.send_with_retry(transport, \"acct-1\", 1250)\n+    retry.send_with_retry(transport, \"acct-1\", 1250, payment_id=\"pay-1\")\n     assert len(set(transport.keys)) == 1, transport.keys\n",
+      "requests": 3,
+      "nudges": 0,
+      "reread_tokens": 3276,
+      "handoff_seen": false,
+      "read_transcripts": false,
+      "cost_before": 0.9953486
+    }
+  }
+}

@@ -47,9 +47,6 @@ pub fn backups_dir(home: &Path) -> PathBuf {
 pub fn state_path(home: &Path) -> PathBuf {
     home.join("state.json")
 }
-pub fn config_path(home: &Path) -> PathBuf {
-    home.join("config.toml")
-}
 pub fn disabled_path(home: &Path) -> PathBuf {
     home.join("disabled")
 }
@@ -119,35 +116,6 @@ pub fn ensure_dir(dir: &Path) -> std::io::Result<()> {
     create_dir_private(dir)
 }
 
-/// Optional `~/.velra/config.toml`, parsed only when the file exists.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct Config {
-    /// Capsule target size in estimated tokens (§16.3).
-    pub budget_tokens: Option<u32>,
-}
-
-impl Config {
-    pub fn load(home: &Path) -> Config {
-        let path = config_path(home);
-        if !path.is_file() {
-            return Config::default();
-        }
-        std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| toml::from_str(&t).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn render(&self) -> velra_core::render::RenderConfig {
-        velra_core::render::RenderConfig {
-            budget_tokens: self
-                .budget_tokens
-                .unwrap_or(velra_core::render::DEFAULT_BUDGET_TOKENS),
-        }
-    }
-}
-
 /// `~/.velra/state.json`: what `enable` did, for `disable` and `doctor`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -197,16 +165,5 @@ mod tests {
         let loaded = State::load(dir.path());
         assert_eq!(loaded.bin_path.as_deref(), Some("/x/velra"));
         assert_eq!(loaded.hooks_existed_before, Some(true));
-    }
-
-    #[test]
-    fn config_defaults_without_file() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            Config::load(dir.path()).render().budget_tokens,
-            velra_core::render::DEFAULT_BUDGET_TOKENS
-        );
-        std::fs::write(config_path(dir.path()), "budget_tokens = 500\n").unwrap();
-        assert_eq!(Config::load(dir.path()).render().budget_tokens, 500);
     }
 }

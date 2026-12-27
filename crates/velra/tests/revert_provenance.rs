@@ -499,8 +499,8 @@ fn the_delayed_restore_rows_never_change_the_conclusion() {
             )
             .unwrap();
         assert_eq!(reapplied, 0, "{shape:?}");
-        let capsule = log.capsule();
-        assert!(capsule.contains("[REVERTED_EDITS]"), "{shape:?}\n{capsule}");
+        let text = log.text();
+        assert!(text.contains("[TRIED AND REVERTED]"), "{shape:?}\n{text}");
     }
 }
 

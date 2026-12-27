@@ -360,54 +360,6 @@ fn state_of(db: &Db) -> Vec<String> {
     out
 }
 
-/// Mandatory boundary 7: a checkpoint whose transaction never committed. No
-/// checkpoint, no continuation, no compaction row, and the continuation that
-/// was live is still live -- not superseded by a checkpoint that does not
-/// exist.
-#[test]
-fn an_uncommitted_checkpoint_changes_nothing() {
-    let mut log = Log::new();
-    log.env.write_file("src/a.rs", "v0\n");
-    log.prompt("fix the flaky logout test");
-    log.edit("src/a.rs", "v1\n");
-    let first = log.checkpoint();
-    let before = (
-        count(&log.db, "SELECT COUNT(*) FROM checkpoints"),
-        count(&log.db, "SELECT COUNT(*) FROM compactions"),
-    );
-    log.edit("src/a.rs", "v2\n");
-    log.reduce();
-    let session = log.session();
-    {
-        let tx = log.db.conn.transaction().unwrap();
-        velra_core::checkpoint::create_in_tx(
-            &tx,
-            &velra_core::checkpoint::CheckpointRequest {
-                session_id: &session,
-                trigger: velra_core::model::Trigger::Manual,
-                created_ms: log.ts + 1_000,
-                partial: false,
-                watermark: 0,
-            },
-            &Default::default(),
-        )
-        .unwrap()
-        .expect("something to save");
-        // Dropped before COMMIT.
-    }
-    assert_eq!(
-        (
-            count(&log.db, "SELECT COUNT(*) FROM checkpoints"),
-            count(&log.db, "SELECT COUNT(*) FROM compactions"),
-        ),
-        before
-    );
-    let live = velra_core::continuation::live(&log.db.conn, &session)
-        .unwrap()
-        .expect("still live");
-    assert_eq!(live.checkpoint_id, first);
-}
-
 /// Mandatory boundary 5: a reduction interrupted before its batch commits
 /// (here by a panic at the commit seam) leaves cursor and projection exactly
 /// as they were, and the next reduction reaches the state an uninterrupted
@@ -514,14 +466,16 @@ fn status_is_not_healthy_when_hooks_cannot_use_the_database() {
     );
 }
 
-/// Builds a v2 database: the current schema without what v3 added (the
-/// `constraints` table and its indexes), stamped 2.
+/// Builds a v2 database: the current schema without what v3 and v4 added,
+/// stamped 2. The tables v4 dropped are left out: it drops what is there.
 fn v2_database(path: &Path) {
-    assert_eq!(db::SCHEMA_VERSION, 3, "update this fixture with the schema");
+    assert_eq!(db::SCHEMA_VERSION, 4, "update this fixture with the schema");
     drop(Db::open(path, Role::Cli).unwrap());
     let conn = rusqlite::Connection::open(path).unwrap();
-    conn.execute_batch("DROP TABLE constraints; PRAGMA user_version = 2;")
-        .unwrap();
+    conn.execute_batch(
+        "DROP TABLE constraints; DROP TABLE disk_versions; PRAGMA user_version = 2;",
+    )
+    .unwrap();
 }
 
 /// An old supported database migrates in place and keeps its rows.
@@ -632,7 +586,7 @@ fn a_future_schema_is_never_rewritten_or_downgraded() {
         .env("VELRA_CLAUDE_VERSION", "2.1.280")
         .args(["status", "--json"])
         .output();
-    let _ = env.cmd().args(["restore", "--list"]).output();
+    let _ = env.cmd().args(["pickup", "--list"]).output();
     let check = rusqlite::Connection::open_with_flags(
         env.db_path(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -777,90 +731,6 @@ fn mixed_ledger() -> Log {
     log
 }
 
-/// A spooled checkpoint request and a direct checkpoint racing, from
-/// separate connections: whichever order they land in, one live continuation
-/// is left, and it is the newest compaction's.
-#[test]
-fn a_checkpoint_request_racing_a_newer_checkpoint_never_leaves_the_older_live() {
-    for round in 0..6 {
-        let mut log = Log::new();
-        log.env.write_file("src/a.rs", "v0\n");
-        log.prompt("fix the flaky logout test");
-        log.edit("src/a.rs", "v1\n");
-        log.reduce();
-        let older = log.ts + 100;
-        let newer = log.ts + 900;
-        let req = event(
-            &log.env,
-            "req",
-            velra_core::model::hook_event::CHECKPOINT_REQUEST,
-            older,
-            &Payload {
-                trigger: Some("manual".into()),
-                partial: Some(true),
-                ..Default::default()
-            }
-            .to_json(),
-        );
-        spool::write(&log.env.spool_dir(), &req).unwrap();
-        let session = log.session();
-        let env = log.into_env();
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let (p1, p2, s1, b1, b2) = (
-            env.db_path(),
-            env.db_path(),
-            env.spool_dir(),
-            barrier.clone(),
-            barrier,
-        );
-        let sess = session.clone();
-        let direct = std::thread::spawn(move || {
-            let mut db = Db::open(&p1, Role::Cli).unwrap();
-            b1.wait();
-            if round % 2 == 0 {
-                std::thread::yield_now();
-            }
-            let tx = db
-                .conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                .unwrap();
-            velra_core::checkpoint::create_in_tx(
-                &tx,
-                &velra_core::checkpoint::CheckpointRequest {
-                    session_id: &sess,
-                    trigger: velra_core::model::Trigger::Manual,
-                    created_ms: newer,
-                    partial: false,
-                    watermark: 0,
-                },
-                &Default::default(),
-            )
-            .unwrap();
-            tx.commit().unwrap();
-        });
-        let replay = std::thread::spawn(move || {
-            let mut db = Db::open(&p2, Role::Cli).unwrap();
-            b2.wait();
-            reducer::reduce_all(&mut db.conn, Some(&s1)).unwrap();
-        });
-        direct.join().unwrap();
-        replay.join().unwrap();
-        let db = env.open_db();
-        let live: Vec<i64> = db
-            .conn
-            .prepare(
-                "SELECT k.created_ms FROM continuations c JOIN checkpoints k USING (checkpoint_id) \
-                 WHERE c.session_id = ?1 AND c.state IN ('PENDING','ATTACHED')",
-            )
-            .unwrap()
-            .query_map([&session], |r| r.get(0))
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect();
-        assert_eq!(live, vec![newer], "round {round}");
-    }
-}
-
 /// Hook processes writing concurrently while others are killed mid-flight:
 /// the database stays intact, nothing is duplicated, and every hook that
 /// finished has its event stored.
@@ -930,169 +800,3 @@ fn killed_and_finished_hooks_together_leave_an_intact_deduplicated_ledger() {
 }
 
 // ============================== confirmation evidence that went to the spool
-
-fn hook_ok(env: &Env, sub: &str, payload: Value) -> common::HookOutput {
-    let out = env.hook(sub, &payload);
-    out.assert_contract();
-    out
-}
-
-fn capsule_written(out: &common::HookOutput) -> bool {
-    out.json()
-        .is_some_and(|v| v["hookSpecificOutput"]["additionalContext"].is_string())
-}
-
-/// D120. A continuation delivered on a prompt is written again on the next
-/// prompt when the turn in between left no evidence (T4). Evidence that went
-/// to the spool -- the tool call's hook met a locked database -- was not
-/// evidence: the next prompt re-emitted a capsule the model had already
-/// acted on.
-#[test]
-fn spooled_confirmation_evidence_prevents_a_re_emission() {
-    let env = Env::new();
-    env.write_file("src/a.rs", "v0\n");
-    let file = env.project.join("src/a.rs");
-    hook_ok(&env, "user-prompt-submit", {
-        let mut p = env.base_payload("UserPromptSubmit");
-        p["prompt"] = json!("fix the flaky logout test and keep the cookie behaviour");
-        p["prompt_id"] = json!("p0");
-        p
-    });
-    env.write_file("src/a.rs", "v1\n");
-    hook_ok(&env, "post-tool-use", {
-        let mut p = env.base_payload("PostToolUse");
-        p["tool_name"] = json!("Edit");
-        p["tool_use_id"] = json!("t1");
-        p["tool_input"] = json!({ "file_path": file, "old_string": "v0", "new_string": "v1" });
-        p["tool_response"] = json!({ "filePath": file, "originalFile": "v0\n" });
-        p
-    });
-    env.drain();
-    hook_ok(&env, "pre-compact", {
-        let mut p = env.base_payload("PreCompact");
-        p["trigger"] = json!("manual");
-        p
-    });
-    let prompt = |id: &str| {
-        hook_ok(&env, "user-prompt-submit", {
-            let mut p = env.base_payload("UserPromptSubmit");
-            p["prompt"] = json!("what should we try next?");
-            p["prompt_id"] = json!(id);
-            p
-        })
-    };
-    assert!(capsule_written(&prompt("p1")), "delivered on the prompt");
-
-    // The turn goes on, but its tool call meets a locked database.
-    let lock = env.open_db();
-    lock.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
-    hook_ok(&env, "post-tool-use", {
-        let mut p = env.base_payload("PostToolUse");
-        p["tool_name"] = json!("Read");
-        p["tool_use_id"] = json!("t-during-lock");
-        p["tool_input"] = json!({ "file_path": file });
-        p
-    });
-    lock.conn.execute_batch("ROLLBACK").unwrap();
-    drop(lock);
-    assert!(
-        spool::backlog(&env.spool_dir()) >= 1,
-        "the evidence was spooled"
-    );
-
-    let next = prompt("p2");
-    assert!(
-        !capsule_written(&next),
-        "re-emitted although the turn went on: {}",
-        next.stdout
-    );
-    let db = env.open_db();
-    let (state, attach): (String, i64) = db
-        .conn
-        .query_row("SELECT state, attach_count FROM continuations", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .unwrap();
-    assert_eq!((state.as_str(), attach), ("CONFIRMED", 1));
-}
-
-/// The residual D114 names: a session start killed from outside (not by its
-/// watchdog) after its capsule reached stdout and before its commit. The
-/// ledger is left valid -- the uncommitted delivery is rolled back whole, the
-/// continuation is PENDING with no injection -- and the next delivery point
-/// writes the capsule once more and records it once. A bounded repetition,
-/// never corruption and never a delivery recorded that did not happen.
-#[cfg(feature = "fault-injection")]
-#[test]
-fn a_session_start_killed_between_write_and_commit_leaves_a_valid_ledger() {
-    use std::io::{BufRead, Write};
-    let env = Env::new();
-    env.write_file("src/a.rs", "v0\n");
-    hook_ok(&env, "user-prompt-submit", {
-        let mut p = env.base_payload("UserPromptSubmit");
-        p["prompt"] = json!("fix the flaky logout test and keep the cookie behaviour");
-        p["prompt_id"] = json!("p0");
-        p
-    });
-    env.drain();
-    hook_ok(&env, "pre-compact", {
-        let mut p = env.base_payload("PreCompact");
-        p["trigger"] = json!("manual");
-        p
-    });
-
-    let mut p = env.base_payload("SessionStart");
-    p["source"] = json!("compact");
-    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("velra"))
-        .args(["hook", "session-start"])
-        .env("VELRA_HOME", &env.home)
-        .env("CLAUDE_PROJECT_DIR", &env.project)
-        .env("VELRA_TEST_WATCHDOG_MS", "60000")
-        .env("VELRA_TEST_STALL_AFTER_CONTINUATION_EMIT_MS", "30000")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(p.to_string().as_bytes())
-        .unwrap();
-    let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert!(line.contains("additionalContext"), "written: {line}");
-    child.kill().unwrap();
-    child.wait().unwrap();
-
-    let db = env.open_db();
-    let ok: String = db
-        .conn
-        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(ok, "ok");
-    let row = |db: &Db| -> (String, i64, i64) {
-        db.conn
-            .query_row(
-                "SELECT state, attach_count, (SELECT COUNT(*) FROM injections) FROM continuations",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .unwrap()
-    };
-    assert_eq!(row(&db), ("PENDING".into(), 0, 0), "nothing recorded");
-    drop(db);
-
-    let next = hook_ok(&env, "post-tool-use", {
-        let mut p = env.base_payload("PostToolUse");
-        p["tool_name"] = json!("Read");
-        p["tool_use_id"] = json!("t-after-kill");
-        p["tool_input"] = json!({ "file_path": env.project.join("src/a.rs") });
-        p
-    });
-    assert!(capsule_written(&next), "written once more");
-    assert_eq!(row(&env.open_db()), ("ATTACHED".into(), 1, 1));
-}

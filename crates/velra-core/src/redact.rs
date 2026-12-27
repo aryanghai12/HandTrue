@@ -248,17 +248,6 @@ pub fn redact(s: &str) -> Cow<'_, str> {
     out
 }
 
-/// Redacts in place, returning whether anything changed.
-pub fn redact_string(s: &mut String) -> bool {
-    match redact(s) {
-        Cow::Borrowed(_) => false,
-        Cow::Owned(o) => {
-            *s = o;
-            true
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
