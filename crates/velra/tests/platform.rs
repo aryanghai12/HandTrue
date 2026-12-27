@@ -485,11 +485,8 @@ fn a_settings_file_held_open_by_another_program() {
         after.contains("\"hooks\"") && after.contains("\"model\": \"opus\""),
         "{after}"
     );
-    assert!(
-        leftovers(&env.config).is_empty(),
-        "{:?}",
-        leftovers(&env.config)
-    );
+    // The `/pickup` skill, and no temporary file.
+    assert_eq!(leftovers(&env.config), ["skills"]);
 }
 
 // ------------------------------------------------------------- hook stdin
