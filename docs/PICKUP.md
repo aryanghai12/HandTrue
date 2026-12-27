@@ -60,12 +60,18 @@ shown, because none of them is a check.
 | ``RAN `npm test` · 14:35 · result unclear`` | the output shows no result that can be relied on |
 | `AGENT SAYS DONE · no check seen` | only the agent's word |
 
-The command is shown as its scope. HandTrue does not say which part of the work a
-check covers. A pass is also marked when tests were skipped, or when fewer ran
-than last time.
+The command is shown as its scope, with its directory when that is not the
+project's own: ``PASSED `npm test` in web``. HandTrue does not say which part of
+the work a check covers. A pass is also marked when tests were skipped, or when
+fewer ran than last time.
+
+**What clears a failure:** a later pass of the same runner, in the same
+directory, that ran at least what failed. `cargo test --lib` does not clear a
+failure of `cargo test`. With a flag HandTrue does not know, the failure stays
+open until the same command passes.
 
 "Changed" is read from the files themselves, so edits made through the shell
-or by you count too. A file written again with the same content, as switching
+or by you count too, and so do deleted files. A file written again with the same content, as switching
 a branch and back does, has not changed. Files Git ignores do not count.
 
 ## The line after each turn
@@ -136,7 +142,16 @@ Coming from Velra, run `handtrue setup` once
 - **It isn't always cheaper.** A handoff saves the old conversation, not the
   reading the new session does. If the work needs most of the old
   conversation, resume it.
-- Checks run outside Claude Code are not seen.
+- Checks run outside Claude Code are not seen. Inside it, these count as checks:
+  - **Tests:** pytest, unittest, tox, nox, Django; Jest, Vitest, Mocha, Node,
+    Deno, Bun, Playwright, Cypress; `test` scripts of npm, pnpm, yarn and Bun;
+    Cargo, Go, .NET, Maven, Gradle, Swift, Flutter, Dart, Mix, Bazel, CTest,
+    RSpec, Rails, PHPUnit, Bats, `make test`, `just test`.
+  - **Builds and linters:** the build commands of those tools, `tsc`, ESLint, Biome,
+    Prettier `--check`, Ruff, Flake8, Pylint, mypy, Pyright, golangci-lint,
+    RuboCop, and `lint` and `typecheck` scripts.
+- A check inside `bash -c "…"`, `docker compose run …` or a script of your own is
+  recorded as a command, not as a check.
 - A commit made by a script, or with `git -C` into another repository, is not
   checked for a co-author line. Neither is one already pushed.
 - In a very large repository the search for changed files can run out of time.

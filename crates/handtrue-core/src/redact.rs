@@ -80,8 +80,44 @@ const DETECTORS: &[Detector] = &[
     },
     Detector {
         kind: "slack_token",
-        literals: &["xox"],
-        pattern: r"(?:(?-u:\b)|%[0-9A-Fa-f]{2}|\\[nrt]|\\u[0-9A-Fa-f]{4})(xox[abprs]-[A-Za-z0-9-]{10,})",
+        literals: &["xox", "xapp-"],
+        pattern: r"(?:(?-u:\b)|%[0-9A-Fa-f]{2}|\\[nrt]|\\u[0-9A-Fa-f]{4})(xox[abeprs]-[A-Za-z0-9-]{10,}|xapp-[0-9]-[A-Za-z0-9-]{10,})",
+        group: Some(1),
+    },
+    Detector {
+        kind: "gitlab_token",
+        literals: &["glpat-", "gldt-", "glrt-", "glptt-", "glcbt-"],
+        pattern: r"(?:(?-u:\b)|%[0-9A-Fa-f]{2}|\\[nrt]|\\u[0-9A-Fa-f]{4})(gl(?:pat|dt|rt|ptt|cbt)-[A-Za-z0-9_\-.]{20,})",
+        group: Some(1),
+    },
+    Detector {
+        kind: "npm_token",
+        literals: &["npm_"],
+        pattern: r"(?:(?-u:\b)|%[0-9A-Fa-f]{2}|\\[nrt]|\\u[0-9A-Fa-f]{4})(npm_[A-Za-z0-9]{36,})",
+        group: Some(1),
+    },
+    Detector {
+        kind: "huggingface_token",
+        literals: &["hf_"],
+        pattern: r"(?:(?-u:\b)|%[0-9A-Fa-f]{2}|\\[nrt]|\\u[0-9A-Fa-f]{4})(hf_[A-Za-z0-9]{30,})",
+        group: Some(1),
+    },
+    Detector {
+        kind: "pypi_token",
+        literals: &["pypi-"],
+        pattern: r"(?:(?-u:\b)|%[0-9A-Fa-f]{2}|\\[nrt]|\\u[0-9A-Fa-f]{4})(pypi-[A-Za-z0-9_\-]{50,})",
+        group: Some(1),
+    },
+    Detector {
+        kind: "sendgrid_key",
+        literals: &["SG."],
+        pattern: r"(?:(?-u:\b)|%[0-9A-Fa-f]{2}|\\[nrt]|\\u[0-9A-Fa-f]{4})(SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{30,})",
+        group: Some(1),
+    },
+    Detector {
+        kind: "digitalocean_token",
+        literals: &["dop_v1_", "doo_v1_", "dor_v1_"],
+        pattern: r"(?:(?-u:\b)|%[0-9A-Fa-f]{2}|\\[nrt]|\\u[0-9A-Fa-f]{4})(do[por]_v1_[a-f0-9]{64})",
         group: Some(1),
     },
     Detector {
@@ -106,8 +142,9 @@ const DETECTORS: &[Detector] = &[
         kind: "url_credentials",
         literals: &["://"],
         // No leading `\b`: `next%3Dhttps://u:p@…` has a word character right
-        // before the scheme. Only the credentials are replaced either way.
-        pattern: r#"[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://([^\s/:@'"]+:[^\s/@'"]+)@"#,
+        // before the scheme. Only the credentials are replaced either way. The
+        // name may be empty: `redis://:password@host`.
+        pattern: r#"[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://([^\s/:@'"]*:[^\s/@'"]+)@"#,
         group: Some(1),
     },
     Detector {
@@ -288,6 +325,49 @@ mod tests {
             redact("API_KEY=abcdef123456 rest"),
             "API_KEY=[REDACTED:generic_secret] rest"
         );
+    }
+
+    /// Providers whose tokens passed through, and a password without a user
+    /// name. The tokens are put together here so that no scanner takes this
+    /// file for a leak.
+    #[test]
+    fn detects_more_providers_and_a_password_alone() {
+        let body = |n: usize| "aB3dE5fG7h".repeat(10)[..n].to_string();
+        let hex = "0123456789abcdef".repeat(4);
+        for (token, kind) in [
+            (format!("glpat-{}", body(20)), "gitlab_token"),
+            (format!("npm_{}", body(36)), "npm_token"),
+            (format!("hf_{}", body(34)), "huggingface_token"),
+            (format!("pypi-{}", body(80)), "pypi_token"),
+            (format!("SG.{}.{}", body(22), body(43)), "sendgrid_key"),
+            (format!("dop_v1_{hex}"), "digitalocean_token"),
+            (format!("xapp-1-{}", body(30)), "slack_token"),
+        ] {
+            assert_eq!(
+                redact(&format!("use {token} now")),
+                format!("use [REDACTED:{kind}] now")
+            );
+            assert_eq!(
+                redact(&format!("x%3D{token}")),
+                format!("x%3D[REDACTED:{kind}]")
+            );
+        }
+        assert_eq!(
+            redact("redis://:hunter2@cache:6379/0"),
+            "redis://[REDACTED:url_credentials]@cache:6379/0"
+        );
+        // Words that only begin alike, and addresses without a password.
+        for text in [
+            "npm_config_registry and npm_lifecycle_event",
+            "hf_hub_download(repo)",
+            "pypi-server is up",
+            "SG.x",
+            "http://localhost:8080/a@b",
+            "git@github.com:a/b.git",
+            "https://example.com:443/x",
+        ] {
+            assert_eq!(redact(text), text);
+        }
     }
 
     /// Phase 9: forms the table did not cover. Each was stored verbatim.

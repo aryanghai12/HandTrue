@@ -1037,6 +1037,21 @@ fn ask_to_amend(ctx: &Ctx<'_>, command: &str) {
     ));
 }
 
+/// What a git command does, before any file is looked at: this much is in the
+/// event from the start, so a deadline costs only the hashes. The text is a
+/// piece of the command line, which can hold a credential (`git -c
+/// http.extraHeader=…`), and is redacted like it.
+fn git_observation(effects: &shell::GitEffects) -> GitObservation {
+    GitObservation {
+        restore: effects
+            .restore
+            .as_deref()
+            .map(|r| normalize::redact_capped(r, limits::COMMAND)),
+        commit: effects.commit,
+        files: Vec::new(),
+    }
+}
+
 fn pre_tool_use(ctx: &Ctx<'_>) -> Result<(), String> {
     let tool = ctx.tool_name().to_string();
     let ti = ToolInput::parse(ctx.input.tool_input);
@@ -1094,6 +1109,7 @@ fn pre_tool_use(ctx: &Ctx<'_>) -> Result<(), String> {
         command: Some(normalize::redact_capped(command, limits::COMMAND)),
         cwd: ctx.input.cwd.clone(),
         cwd_real: ctx.cwd_real(),
+        git: Some(git_observation(&effects)),
         ..Default::default()
     };
     // Armed without its file hashes, which need the database: a deadline
@@ -1101,12 +1117,9 @@ fn pre_tool_use(ctx: &Ctx<'_>) -> Result<(), String> {
     arm_pending(home::spool_dir(ctx.home), &ctx.new_event(payload.clone()));
     match ctx.open_db(Role::HookAppend) {
         Some(mut db) => {
-            let files = hash_session_files(&db.conn, &ctx.session_id, &ctx.root);
-            payload.git = Some(GitObservation {
-                restore: effects.restore,
-                commit: effects.commit,
-                files,
-            });
+            if let Some(git) = payload.git.as_mut() {
+                git.files = hash_session_files(&db.conn, &ctx.session_id, &ctx.root);
+            }
             normalize::enforce_budget(&mut payload, limits::PAYLOAD);
             let ev = ctx.new_event(payload);
             ctx.append_with(&mut db, &ev);
@@ -1130,7 +1143,6 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
         payload.error_type = ctx.input.error_type.clone();
         payload.is_interrupt = ctx.input.is_interrupt;
     }
-    let mut git_effects = None;
     if tools::is_edit(&tool) {
         if let Some(target) = ti.target_path() {
             let abs = ctx.resolve(target);
@@ -1170,9 +1182,14 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
             )
             .to_string()
         });
-        payload.path = ti.path.clone().or_else(|| ti.file_path.clone());
+        payload.path = ti
+            .path
+            .as_deref()
+            .or(ti.file_path.as_deref())
+            .map(|p| normalize::redact_capped(p, limits::COMMAND));
     } else if tools::is_shell(&tool) {
         let command = ti.command.clone().unwrap_or_default();
+        let dialect = shell::Dialect::for_tool(&tool);
         payload.command = Some(normalize::redact_capped(&command, limits::COMMAND));
         payload.cwd = ctx.input.cwd.clone();
         if !failure {
@@ -1189,15 +1206,18 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
                 .as_deref()
                 .map(|s| normalize::redact_tail(s, limits::OUTPUT_TAIL));
         }
+        if normalize::shows_sensitive_file(&command, dialect) {
+            payload.stdout_tail = None;
+            payload.stderr_tail = None;
+            payload.error = payload.error.as_deref().map(normalize::status_line);
+        }
         // Observed for failed calls as well: `git restore x && pytest` fails
         // as a whole whenever the suite still fails, and that is the usual
         // shape of discarding an attempt. The file hashes below are taken
         // after the call returned either way (D57).
-        let effects = shell::git_effects_in(&command, shell::Dialect::for_tool(&tool), &|p| {
-            ctx.resolve(p).is_file()
-        });
+        let effects = shell::git_effects_in(&command, dialect, &|p| ctx.resolve(p).is_file());
         if effects.any() {
-            git_effects = Some(effects);
+            payload.git = Some(git_observation(&effects));
             payload.cwd_real = ctx.cwd_real();
         }
     } else if tools::is_todo(&tool) && !failure {
@@ -1207,7 +1227,7 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
         };
         payload.todo = todo::read(&tool, &json(ctx.input.tool_input), &json(response));
     }
-    let committed = git_effects.as_ref().is_some_and(|e| e.commit);
+    let committed = payload.git.as_ref().is_some_and(|g| g.commit);
     normalize::enforce_budget(&mut payload, limits::PAYLOAD);
     if tools::is_shell(&tool) {
         // Which workspace files a test, build or lint run's output names is a
@@ -1229,13 +1249,8 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
         ctx.spool(&ctx.new_event(payload));
         return Ok(());
     };
-    if let Some(effects) = git_effects {
-        let files = hash_session_files(&db.conn, &ctx.session_id, &ctx.root);
-        payload.git = Some(GitObservation {
-            restore: effects.restore,
-            commit: effects.commit,
-            files,
-        });
+    if let Some(git) = payload.git.as_mut() {
+        git.files = hash_session_files(&db.conn, &ctx.session_id, &ctx.root);
         normalize::enforce_budget(&mut payload, limits::PAYLOAD);
     }
     let ev = ctx.new_event(payload);

@@ -640,3 +640,42 @@ fn a_planted_secret_reaches_no_persisted_or_printed_surface() {
         );
     }
 }
+
+/// The git command an event records is a piece of the command line and was
+/// stored as it came. And what `cat .env` prints is the file, in which a value
+/// need not look like a secret.
+#[test]
+fn a_git_command_and_a_sensitive_file_printed_leave_nothing_behind() {
+    let env = Env::new();
+    env.write_file("src/app.py", "x = 1\n");
+    let shell = |id: &str, command: &str, stdout: &str| {
+        let mut p = env.base_payload("PreToolUse");
+        p["tool_name"] = json!("Bash");
+        p["tool_use_id"] = json!(id);
+        p["tool_input"] = json!({"command": command});
+        env.hook("pre-tool-use", &p).assert_contract();
+        p["hook_event_name"] = json!("PostToolUse");
+        p["tool_response"] = json!({"stdout": stdout, "stderr": "", "interrupted": false});
+        env.hook("post-tool-use", &p).assert_contract();
+    };
+    shell(
+        "g1",
+        "git -c http.extraHeader='Authorization: Bearer CanaryHeader000000000001' checkout -- src/app.py",
+        "",
+    );
+    shell("c1", "cat .env", "REGION_CODE=CanaryPlainValue01\n");
+    let mut p = env.base_payload("PostToolUseFailure");
+    p["tool_name"] = json!("Bash");
+    p["tool_use_id"] = json!("c2");
+    p["tool_input"] = json!({"command": "cat .env missing.txt"});
+    p["error"] =
+        json!("Exit code 1\nREGION_CODE=CanaryPlainValue02\ncat: missing.txt: No such file");
+    env.hook("post-tool-use-failure", &p).assert_contract();
+
+    let events = env.assert_event_count(4);
+    let all: Vec<&str> = events.iter().map(|e| e.payload.as_str()).collect();
+    let all = all.join("\n");
+    assert!(!all.contains("Canary"), "{all}");
+    assert!(all.contains("\"restore\":\"git -c"), "{all}");
+    assert!(all.contains("Exit code 1"), "{all}");
+}

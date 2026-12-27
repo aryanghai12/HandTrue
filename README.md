@@ -79,16 +79,18 @@ agent's "done" without a check is reported as exactly that.
 ## Install
 
 ```bash
-git clone https://github.com/aryanghai12/HandTrue.git && cd HandTrue
-cargo install --path crates/handtrue --locked      # Rust 1.98+ and a C compiler
-handtrue setup                                     # lists every change, asks once
+npm install -g handtrue
+handtrue setup          # lists every change, asks once
 ```
+
+Without Node: `cargo binstall handtrue`, or a script for
+[macOS, Linux and Windows](docs/INSTALL.md#install-a-prebuilt-binary). Each
+fetches the same prebuilt binary and checks its SHA-256.
 
 Then work as usual, and type `/pickup` in the next new session.
 
-The installers, npm and crates.io have HandTrue from 0.3.0 on. Up to 0.2.0 it
-was called **Velra**; `handtrue setup` takes over from it and
-[keeps your record](docs/INSTALL.md#from-velra).
+Up to 0.2.0 HandTrue was called **Velra**; `handtrue setup` takes over from it
+and [keeps your record](docs/INSTALL.md#from-velra).
 `handtrue disable` removes everything and restores your settings.
 [All install methods](docs/INSTALL.md).
 

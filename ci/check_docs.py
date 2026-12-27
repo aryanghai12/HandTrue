@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every relative link in the documentation leads somewhere."""
+"""Every link in the documentation to a file of this repository leads somewhere."""
 import pathlib
 import re
 import subprocess
@@ -7,6 +7,8 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LINK = re.compile(r"\]\(([^)\s]+)\)")
+# How the npm page, which has no repository around it, names our files.
+OURS = "https://github.com/aryanghai12/HandTrue/blob/main/"
 
 
 def anchors(path: pathlib.Path) -> set:
@@ -28,11 +30,12 @@ def main() -> int:
             continue
         source = ROOT / name
         for link in LINK.findall(source.read_text(encoding="utf-8")):
-            if re.match(r"[a-z]+:", link):
+            ours = link.startswith(OURS)
+            if re.match(r"[a-z]+:", link) and not ours:
                 continue
             checked += 1
-            path, _, anchor = link.partition("#")
-            target = source.parent / path.replace("%20", " ") if path else source
+            path, _, anchor = link.removeprefix(OURS).partition("#")
+            target = (ROOT if ours else source.parent) / path.replace("%20", " ") if path else source
             why = None
             if not target.exists():
                 why = "no such file"

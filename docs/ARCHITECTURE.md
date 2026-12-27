@@ -23,7 +23,7 @@ binary.
 | `db`, `eventlog`, `spool`, `event` | the ledger: schema v4, forward-only migrations, no-loss appends |
 | `order`, `reducer` | logical event order; events into tables; rebuilding a session when an event arrives late |
 | `prompt`, `material`, `intent`, `constraint` | what the user typed, as opposed to pasted or injected text; the goal; the rules |
-| `commands`, `runner`, `testids`, `shell` | what a command line ran, and whether its output proves a result |
+| `commands`, `runner`, `runs`, `testids`, `shell` | what a command line ran, where, whether its output proves a result, and whether it covers an earlier one |
 | `revert`, `git`, `hash` | which edits were undone, by content |
 | `changes`, `evidence` | what changed on disk since a check, and how that is said |
 | `snapshot`, `handoff`, `todo`, `sessions` | what one session was about; the handoff; the session list |
@@ -65,7 +65,8 @@ reported, or its own summary is in the output and says so. Anything else is
 check. A time says that a file was written, not that it is different. So after
 each batch of tools the reducer also remembers what every file holds, from the
 moment it last changed (`disk_versions`; hashes only). A file that holds now what
-it held when the check ran has not changed (D170).
+it held when the check ran has not changed (D170), and one that was there and is
+gone has (D178).
 
 A walk that ran out of time says "not checked", never "no changes".
 

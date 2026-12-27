@@ -461,14 +461,23 @@ fn is_duration(s: &str) -> bool {
 /// What was seen of one summary format.
 #[derive(Default)]
 struct Tally {
+    /// A summary was found.
+    seen: bool,
     passed: u64,
     failed: bool,
+    /// Tests that failed or could not run, where the summary counts them.
+    failures: u64,
+    skipped: u64,
+    /// Summaries that count tests (`go test` only names packages).
+    counted: usize,
     /// Final summaries that state failures as well as passes on what was
     /// seen, so a filter cannot have hidden one.
     complete: usize,
     /// Results printed a line at a time (`cargo`, `go`, `mocha`): a failure
     /// has a line of its own, which must have been able to reach us.
     partial: Vec<&'static str>,
+    /// pytest's failure details, for when its summary was filtered out.
+    detail: bool,
 }
 
 /// Reads the runner's own summary out of `output`, or `None` when it holds
@@ -477,13 +486,70 @@ struct Tally {
 /// Lines the command itself spells out are not read: `echo "3 passed in 1s"`
 /// is not a runner.
 pub fn read(output: &str, command: &str, line: &Line) -> Option<Reading> {
+    let t = tally(output, command);
+    if t.failed || (t.detail && !t.seen) {
+        return Some(Reading::Failed);
+    }
+    if !t.seen {
+        return None;
+    }
+    if t.passed == 0 {
+        return Some(Reading::NothingRan);
+    }
+    if line.ok_proves {
+        return Some(Reading::Passed);
+    }
+    // The status says nothing, so the summary must: every run's, whole.
+    let hidden = line.foreign_log
+        || (!t.partial.is_empty()
+            && (line.runs > 1
+                || !t.partial.iter().all(|p| line.shows(p))
+                || (line.runs_past_failure && !line.filters.is_empty())))
+        || (t.partial.is_empty() && t.complete < line.runs);
+    (!hidden).then_some(Reading::Passed)
+}
+
+/// How many tests a run executed and how that went, by its own summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    /// Tests that ran: passed or failed.
+    pub ran: u64,
+    pub failed: u64,
+    pub skipped: u64,
+}
+
+/// The counts in `output`, or `None` when they are not known to be all of
+/// them: no summary that counts tests, more than one run on the line, or part
+/// of the output missing where the runner prints a summary for each target.
+/// `cut`: the stored output may lack its beginning.
+pub fn counts_of(output: &str, command: &str, line: &Line, cut: bool) -> Option<Counts> {
+    let t = tally(output, command);
+    if t.counted == 0 || line.runs > 1 || line.foreign_log || line.filters.contains(&Filter::Lossy)
+    {
+        return None;
+    }
+    // One summary closes the run (pytest, unittest, Node, Jest, Vitest): its
+    // end is enough. `cargo` prints one for each target.
+    let one = t.partial.is_empty() && t.counted == 1;
+    if !one && (cut || line.redirected || !line.filters.is_empty()) {
+        return None;
+    }
+    if t.partial.is_empty() && t.counted > 1 {
+        return None;
+    }
+    Some(Counts {
+        ran: t.passed + t.failures,
+        failed: t.failures,
+        skipped: t.skipped,
+    })
+}
+
+fn tally(output: &str, command: &str) -> Tally {
     let text = plain(output);
     let mut t = Tally::default();
     let mut seen = false;
     let mut unittest_ran: Option<u64> = None;
-    // pytest's failure details, for when its summary was filtered out.
-    let mut detail = false;
-    let (mut node_pass, mut node_fail) = (None, None);
+    let (mut node_pass, mut node_fail, mut node_skipped) = (None, None, 0);
     let (mut suites, mut tests) = (None, None);
 
     for raw in text.lines() {
@@ -491,7 +557,7 @@ pub fn read(output: &str, command: &str, line: &Line) -> Option<Reading> {
         if l.is_empty() || (l.len() > 3 && command.contains(l)) {
             continue;
         }
-        detail |= raw.starts_with("E   ")
+        t.detail |= raw.starts_with("E   ")
             || l.strip_prefix("ERROR ")
                 .is_some_and(|r| r.split([' ', ':']).next().unwrap_or("").ends_with(".py"));
         // pytest: `=== 1 failed, 3 passed, 2 warnings in 0.12s ===`
@@ -507,7 +573,10 @@ pub fn read(output: &str, command: &str, line: &Line) -> Option<Reading> {
                 seen = true;
                 t.complete += 1;
                 t.passed += total(summary, &["passed"]);
-                t.failed |= total(summary, &["failed", "error", "errors"]) > 0;
+                t.failures += total(summary, &["failed", "error", "errors"]);
+                t.failed |= t.failures > 0;
+                t.skipped += total(summary, &["skipped"]);
+                t.counted += 1;
                 continue;
             }
         }
@@ -515,6 +584,14 @@ pub fn read(output: &str, command: &str, line: &Line) -> Option<Reading> {
         if let Some(rest) = l.strip_prefix("test result: ") {
             seen = true;
             t.failed |= rest.starts_with("FAILED");
+            t.counted += 1;
+            if let Some((_, c)) = rest.split_once(". ") {
+                t.failures += total(c, &["failed"]);
+                t.skipped += total(c, &["ignored"]);
+                if !rest.starts_with("ok. ") {
+                    t.passed += total(c, &["passed"]);
+                }
+            }
             if let Some(c) = rest.strip_prefix("ok. ") {
                 t.passed += total(c, &["passed"]);
                 t.failed |= total(c, &["failed"]) > 0;
@@ -569,12 +646,26 @@ pub fn read(output: &str, command: &str, line: &Line) -> Option<Reading> {
                 seen = true;
                 t.complete += 1;
                 t.passed += n.saturating_sub(skipped);
+                t.skipped += skipped;
+                t.counted += 1;
                 unittest_ran = None;
                 continue;
             }
             if l.starts_with("FAILED (") || l == "NO TESTS RAN" {
                 seen = true;
                 t.complete += 1;
+                let of = |what: &str| -> u64 {
+                    l.split(['(', ',', ')', ' '])
+                        .filter_map(|p| {
+                            p.strip_prefix(what)?.strip_prefix('=')?.parse::<u64>().ok()
+                        })
+                        .sum()
+                };
+                let failures = of("failures") + of("errors") + of("unexpectedSuccesses");
+                t.failures += failures;
+                t.skipped += of("skipped");
+                t.passed += n.saturating_sub(failures + of("skipped"));
+                t.counted += 1;
                 t.failed |= l != "NO TESTS RAN";
                 unittest_ran = None;
                 continue;
@@ -591,6 +682,7 @@ pub fn read(output: &str, command: &str, line: &Line) -> Option<Reading> {
                     match word {
                         "pass" => node_pass = Some(n),
                         "fail" => node_fail = Some(n),
+                        "skipped" | "todo" => node_skipped += n,
                         "cancelled" => t.failed |= n > 0,
                         _ => {}
                     }
@@ -612,6 +704,7 @@ pub fn read(output: &str, command: &str, line: &Line) -> Option<Reading> {
             .filter(|r| counts(r).next().is_some())
         {
             tests = Some((total(rest, &["passed"]), total(rest, &["failed"])));
+            t.skipped += total(rest, &["skipped", "todo", "pending"]);
             continue;
         }
         if l.strip_prefix("Errors ")
@@ -621,16 +714,26 @@ pub fn read(output: &str, command: &str, line: &Line) -> Option<Reading> {
             seen = true;
             continue;
         }
-        // mocha: `2 passing (5ms)` / `1 failing`
+        // mocha: `2 passing (5ms)` / `1 failing` / `1 pending`
+        // playwright: `2 passed (5.1s)` / `1 failed` / `1 skipped`
         let mut w = l.split_whitespace();
         if let (Some(Ok(n)), Some(word)) = (w.next().map(str::parse::<u64>), w.next()) {
-            if word == "passing" && l.ends_with(')') {
+            let last = w.next().is_none();
+            if matches!(word, "passing" | "passed") && l.ends_with(')') && !last {
                 seen = true;
                 t.passed += n;
-                t.partial.push("  1 failing");
-            } else if word == "failing" && w.next().is_none() {
+                t.counted += 1;
+                t.partial.push(if word == "passed" {
+                    "  1 failed"
+                } else {
+                    "  1 failing"
+                });
+            } else if matches!(word, "failing" | "failed") && last {
                 seen = true;
                 t.failed |= n > 0;
+                t.failures += n;
+            } else if matches!(word, "pending" | "skipped") && last {
+                t.skipped += n;
             }
         }
     }
@@ -639,39 +742,29 @@ pub fn read(output: &str, command: &str, line: &Line) -> Option<Reading> {
         t.complete += 1;
         t.passed += p;
         t.failed |= f > 0;
+        t.failures += f;
+        t.skipped += node_skipped;
+        t.counted += 1;
     } else if node_fail.is_some_and(|f| f > 0) {
         seen = true;
         t.failed = true;
     }
+    if let Some((p, f)) = tests {
+        t.counted += 1;
+        t.failures += f;
+        if suites.is_some() {
+            t.passed += p;
+        }
+    }
     if suites.is_some_and(|f| f > 0) || tests.is_some_and(|(_, f)| f > 0) {
         seen = true;
         t.failed = true;
-    } else if let (Some(_), Some((p, _))) = (suites, tests) {
+    } else if suites.is_some() && tests.is_some() {
         seen = true;
         t.complete += 1;
-        t.passed += p;
     }
-
-    if t.failed || (detail && !seen) {
-        return Some(Reading::Failed);
-    }
-    if !seen {
-        return None;
-    }
-    if t.passed == 0 {
-        return Some(Reading::NothingRan);
-    }
-    if line.ok_proves {
-        return Some(Reading::Passed);
-    }
-    // The status says nothing, so the summary must: every run's, whole.
-    let hidden = line.foreign_log
-        || (!t.partial.is_empty()
-            && (line.runs > 1
-                || !t.partial.iter().all(|p| line.shows(p))
-                || (line.runs_past_failure && !line.filters.is_empty())))
-        || (t.partial.is_empty() && t.complete < line.runs);
-    (!hidden).then_some(Reading::Passed)
+    t.seen = seen;
+    t
 }
 
 #[cfg(test)]

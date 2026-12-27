@@ -300,15 +300,19 @@ fn cue_for(lower: &str, quoted: &[bool]) -> Option<(&'static str, ConstraintKind
             )
             .chain(REJECTIONS.iter().map(|c| (*c, ConstraintKind::Labelled)))
             .collect();
+        // Keyboards and word processors write `don\u{2019}t`. The second half
+        // of the patterns is the first with that apostrophe.
+        let spelled = table.iter().map(|(c, _)| c.to_string());
+        let curly = table.iter().map(|(c, _)| c.replace('\'', "\u{2019}"));
         let ac = AhoCorasick::builder()
             .match_kind(MatchKind::Standard)
-            .build(table.iter().map(|(c, _)| *c))
+            .build(spelled.chain(curly))
             .expect("static cue patterns are valid");
         (ac, table)
     });
     ac.find_overlapping_iter(lower)
         .filter(|m| !quoted[m.start()])
-        .map(|m| m.pattern().as_usize())
+        .map(|m| m.pattern().as_usize() % table.len())
         .min()
         .map(|i| table[i])
 }
@@ -696,7 +700,8 @@ fn rejection(
     if all.iter().any(|w| HEDGES.contains(w)) || HEDGE_PHRASES.iter().any(|p| lower.contains(p)) {
         return None;
     }
-    let before = words(&lower[..label_at]);
+    let said = lower[..label_at].replace('\u{2019}', "'");
+    let before = words(&said);
     let negated = before
         .iter()
         .rev()
@@ -906,6 +911,21 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].kind, ConstraintKind::Prohibition);
         assert_eq!(got[0].cue, "must not");
+    }
+
+    #[test]
+    fn a_curly_apostrophe_is_an_apostrophe() {
+        let got = extract("Don\u{2019}t touch reconcile.py while you fix this.");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].cue, "don't ");
+        assert_eq!(got[0].kind, ConstraintKind::Prohibition);
+        assert_eq!(
+            got[0].text,
+            "Don\u{2019}t touch reconcile.py while you fix this."
+        );
+        assert!(extract("Caching the key in a global isn\u{2019}t a dead end.").is_empty());
+        // Introduced as output, whichever way it is written.
+        assert!(extract("Here\u{2019}s the output\nyou must not call this twice").is_empty());
     }
 
     #[test]

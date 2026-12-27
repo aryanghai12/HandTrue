@@ -426,7 +426,11 @@ fn cmd_setup(yes: bool) -> i32 {
         );
         return 1;
     }
-    println!();
+    // After the question, on a line of its own; without one, the screen
+    // already ends with a blank line.
+    if !yes {
+        println!();
+    }
     cmd_enable(false)
 }
 
@@ -926,7 +930,12 @@ fn cmd_disable(purge: bool, yes: bool, dry_run: bool) -> i32 {
 
 /// Deletes `$HANDTRUE_HOME` except `backups/`.
 fn purge_home(home: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(home)? {
+    let entries = match std::fs::read_dir(home) {
+        // Nothing to delete.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
         let entry = entry?;
         if entry.file_name() == "backups" {
             continue;

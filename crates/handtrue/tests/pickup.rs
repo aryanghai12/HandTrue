@@ -577,6 +577,149 @@ fn a_file_deleted_after_a_check_is_a_change_since() {
     );
 }
 
+/// One shell command, and the directory Claude Code reports after it.
+fn run_in(a: &mut Agent, dir: &str, command: &str, result: Result<&str, &str>) {
+    a.seq += 1;
+    let cwd = a.env.project.join(dir);
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut call = json!({
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "tool_use_id": format!("toolu_{}", a.seq),
+        "cwd": cwd.to_string_lossy(),
+    });
+    match result {
+        Ok(out) => {
+            call["tool_response"] = json!({"stdout": out, "stderr": "", "interrupted": false});
+            a.hook("post-tool-use", "PostToolUse", call);
+        }
+        Err(out) => {
+            call["error"] = json!(format!("Exit code 1\n{out}"));
+            a.hook("post-tool-use-failure", "PostToolUseFailure", call);
+        }
+    }
+}
+
+/// A pass that did not run what failed cleared it: `npm test` in another
+/// directory, `cargo test --lib`, `pytest --ignore` (D179, D180).
+#[test]
+fn only_a_run_of_what_failed_clears_it() {
+    const JEST_FAIL: &str = "Test Suites: 1 failed, 1 total\nTests: 1 failed, 2 passed, 3 total";
+    const JEST_PASS: &str = "Test Suites: 1 passed, 1 total\nTests: 3 passed, 3 total";
+    const CARGO_FAIL: &str =
+        "test storage::keeps ... FAILED\ntest result: FAILED. 3 passed; 1 failed; 0 ignored";
+    const CARGO_PASS: &str = "test result: ok. 30 passed; 0 failed; 0 ignored";
+    const PY_FAIL: &str = "FAILED tests/a.py::t - boom\n1 failed, 2 passed in 0.10s";
+    const PY_PASS: &str = "2 passed in 0.10s";
+    type Step<'a> = (&'a str, &'a str, Result<&'a str, &'a str>);
+    let cases: &[([Step; 2], &str)] = &[
+        (
+            [
+                ("web", "cd web && npm test", Err(JEST_FAIL)),
+                ("api", "cd ../api && npm test", Ok(JEST_PASS)),
+            ],
+            "FAILED `npm test` in web",
+        ),
+        (
+            [
+                ("web", "npm test", Err(JEST_FAIL)),
+                ("api", "npm test", Ok(JEST_PASS)),
+            ],
+            "FAILED `npm test` in web",
+        ),
+        (
+            [
+                ("", "cargo test", Err(CARGO_FAIL)),
+                ("", "cargo test --lib", Ok(CARGO_PASS)),
+            ],
+            "FAILED `cargo test`",
+        ),
+        (
+            [
+                ("", "pytest", Err(PY_FAIL)),
+                ("", "pytest --ignore=tests/a.py", Ok(PY_PASS)),
+            ],
+            "FAILED `pytest`",
+        ),
+        (
+            [
+                ("", "npm test --workspace=web", Err(JEST_FAIL)),
+                ("", "npm test --workspace=api", Ok(JEST_PASS)),
+            ],
+            "FAILED `npm test --workspace=web`",
+        ),
+    ];
+    for (steps, failed) in cases {
+        let mut a = Agent::new();
+        a.session(A);
+        a.prompt("fix the retry handling everywhere");
+        for (dir, command, result) in steps {
+            run_in(&mut a, dir, command, *result);
+        }
+        let said = a.stop("Checked.").to_string();
+        assert!(said.contains(" failed "), "{failed}: {said}");
+        let text = a.pickup(B, "");
+        has(&text, &[failed]);
+        assert!(!text.contains("before that"), "{failed}: {text}");
+    }
+
+    // The same tests, from inside the directory, or as part of more.
+    for steps in [
+        [
+            ("web", "cd web && npm test", Err(JEST_FAIL)),
+            ("web", "npm test", Ok(JEST_PASS)),
+        ],
+        [
+            ("", "cargo test --lib", Err(CARGO_FAIL)),
+            ("", "cargo test --workspace", Ok(CARGO_PASS)),
+        ],
+        [
+            ("", "pytest -x --tb=short", Err(PY_FAIL)),
+            ("", "python -m pytest -q", Ok(PY_PASS)),
+        ],
+    ] {
+        let mut a = Agent::new();
+        a.session(A);
+        a.prompt("fix the retry handling everywhere");
+        for (dir, command, result) in steps {
+            run_in(&mut a, dir, command, result);
+        }
+        let text = a.pickup(B, "");
+        assert!(!text.contains("FAILED"), "{text}");
+    }
+}
+
+/// Said in the documentation and never seen: what a pass printed was not read
+/// (D179).
+#[test]
+fn a_pass_with_skipped_or_fewer_tests_says_so() {
+    let mut a = Agent::new();
+    a.session(A);
+    a.prompt("make the retry tests pass");
+    a.passes("pytest", "===== 9 passed in 0.10s =====");
+    a.passes("pytest", "===== 5 passed, 2 skipped in 0.10s =====");
+    a.passes(
+        "cargo test",
+        "test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured\n\
+         test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured",
+    );
+    // The end of the output alone does not say how many ran.
+    a.passes(
+        "cargo test --workspace | tail -1",
+        "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured",
+    );
+    let text = a.pickup(B, "");
+    has(
+        &text,
+        &[
+            "note: 2 skipped, fewer tests ran than last time (5, was 9)",
+            "PASSED `cargo test` ",
+            "note: 3 skipped",
+        ],
+    );
+    assert_eq!(text.matches("note: ").count(), 2, "{text}");
+}
+
 /// An agent edits through the shell as often as through its tools, and what
 /// the user said on the way is worth more than their last word (D173).
 #[test]

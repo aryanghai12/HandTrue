@@ -6,8 +6,9 @@ use crate::git::{self, GitInfo};
 use crate::model::{CommandKind, IntentLevel, Mechanism, Outcome};
 use crate::paths;
 use crate::reducer::project_root;
+use crate::runs::{self, Run};
 use crate::shell;
-use crate::testids;
+use crate::testids::{self, TestRun};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
 
@@ -235,7 +236,7 @@ pub fn split_excerpt(excerpt: &str) -> (Option<String>, Option<String>) {
 /// [`TESTS_MAX`].
 ///
 /// Runs are replayed in order. A failing run sets every test its output names
-/// to failing; a passing run clears every tracked test it covers
+/// to failing; a passing run in the same directory clears every tracked test it covers
 /// ([`testids::run_covers`]). The result is the one fact a list of failed commands would
 /// lose: which *tests* were failing, which of them the session got passing, and
 /// their exact identifiers — independent of which command happened to run last.
@@ -246,42 +247,29 @@ pub fn split_excerpt(excerpt: &str) -> (Option<String>, Option<String>) {
 /// outranks a pre-existing failure that only shows up in full-suite runs.
 /// Ties go to the test still failing, then the most recent failure, then the
 /// first one seen.
-pub fn test_statuses(
-    conn: &Connection,
-    session_id: &str,
-    epoch: i64,
-) -> rusqlite::Result<Vec<TestStatusView>> {
-    struct Acc {
+pub fn test_statuses(runs: &[Run]) -> Vec<TestStatusView> {
+    struct Acc<'a> {
         view: TestStatusView,
-        runner: String,
+        /// The run that last reported it failing.
+        failed: &'a TestRun,
+        dir: &'a str,
         focus: u32,
         first_seen: usize,
     }
-    let rows: Vec<(i64, String, String, Option<String>, i64)> = conn
-        .prepare_cached(
-            "SELECT id, command_text, outcome, excerpt, ts_ms FROM commands \
-             WHERE session_id = ?1 AND epoch = ?2 AND kind = 'test' ORDER BY ts_ms, id",
-        )?
-        .query_map(params![session_id, epoch], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-
     let mut acc: Vec<Acc> = Vec::new();
-    for (id, command, outcome, excerpt, ts_ms) in rows {
-        let Some(run) = testids::test_run(&command) else {
-            continue;
-        };
+    for r in runs {
+        let Some(run) = &r.test else { continue };
+        let ts_ms = r.ts_ms;
         let reference = CommandRef {
-            id,
-            command: shell::display_command(&command).to_string(),
-            outcome: Outcome::parse(&outcome).unwrap_or(Outcome::Unknown),
+            id: r.id,
+            command: shell::display_command(&r.command).to_string(),
+            outcome: r.outcome,
         };
         match reference.outcome {
             Outcome::Fail => {
-                let lines: Vec<&str> = excerpt.as_deref().unwrap_or("").lines().collect();
+                let lines: Vec<&str> = r.excerpt.lines().collect();
                 for t in testids::failing_tests(&lines) {
-                    let slot = match acc.iter().position(|a| a.view.id == t.id) {
+                    let slot = match acc.iter().position(|a| a.view.id == t.id && a.dir == r.dir) {
                         Some(i) => i,
                         None => {
                             acc.push(Acc {
@@ -294,7 +282,8 @@ pub fn test_statuses(
                                     passed: None,
                                     passed_ms: None,
                                 },
-                                runner: run.runner.clone(),
+                                failed: run,
+                                dir: &r.dir,
                                 focus: 0,
                                 first_seen: acc.len(),
                             });
@@ -310,8 +299,8 @@ pub fn test_statuses(
                     a.view.last_fail_ms = ts_ms;
                     a.view.passed = None;
                     a.view.passed_ms = None;
-                    a.runner = run.runner.clone();
-                    a.focus += if testids::run_names(&run, &run.runner, &t.id) {
+                    a.failed = run;
+                    a.focus += if testids::run_names(run, &run.runner, &t.id) {
                         2
                     } else {
                         1
@@ -320,11 +309,11 @@ pub fn test_statuses(
             }
             Outcome::Pass => {
                 for a in acc.iter_mut() {
-                    if testids::run_covers(&run, &a.runner, &a.view.id) {
+                    if a.dir == r.dir && testids::run_covers(run, a.failed, Some(&a.view.id)) {
                         a.view.failing = false;
                         a.view.passed = Some(reference.clone());
                         a.view.passed_ms = Some(ts_ms);
-                        a.focus += if testids::run_names(&run, &a.runner, &a.view.id) {
+                        a.focus += if testids::run_names(run, &a.failed.runner, &a.view.id) {
                             2
                         } else {
                             1
@@ -342,7 +331,7 @@ pub fn test_statuses(
             .then(b.view.last_fail_ms.cmp(&a.view.last_fail_ms))
             .then(a.first_seen.cmp(&b.first_seen))
     });
-    Ok(acc.into_iter().take(TESTS_MAX).map(|a| a.view).collect())
+    acc.into_iter().take(TESTS_MAX).map(|a| a.view).collect()
 }
 
 /// Which dead ends a snapshot carries, given their paths most recent first:
@@ -370,61 +359,6 @@ pub fn pick_dead_ends(paths: &[&str], max: usize) -> Vec<usize> {
     }
     chosen.sort_unstable();
     chosen
-}
-
-/// A failing test, build or lint run not followed by a pass of its own
-/// signature.
-struct OpenFailureRow {
-    id: i64,
-    kind: String,
-    command: String,
-    exit_code: Option<i64>,
-    excerpt: Option<String>,
-    ts_ms: i64,
-    mentions: Option<String>,
-}
-
-/// Whether a later passing test run, of any signature, ran every test the
-/// failure names (`testids::run_covers`) -- the full suite passing after a
-/// focused run failed. A failure that names no test, or a run whose runner is
-/// not recognised, is only ever closed by a pass of its own signature.
-fn closed_by_covering_pass(f: &OpenFailureRow, passes: &[(i64, String, i64)]) -> bool {
-    f.kind == CommandKind::Test.as_str()
-        && passed_since(
-            &f.command,
-            f.excerpt.as_deref().unwrap_or(""),
-            (f.ts_ms, f.id),
-            passes,
-        )
-}
-
-/// Whether one of `passes` (`(id, command, ts_ms)`) that came after `failed`
-/// (`(ts_ms, id)`) ran every test the failing run named.
-pub(crate) fn passed_since(
-    command: &str,
-    excerpt: &str,
-    failed: (i64, i64),
-    passes: &[(i64, String, i64)],
-) -> bool {
-    let Some(run) = testids::test_run(command) else {
-        return false;
-    };
-    let lines: Vec<&str> = excerpt.lines().collect();
-    let ids: Vec<String> = testids::failing_tests(&lines)
-        .into_iter()
-        .map(|t| t.id)
-        .collect();
-    if ids.is_empty() {
-        return false;
-    }
-    passes
-        .iter()
-        .filter(|(id, _, ts)| (*ts, *id) > failed)
-        .filter_map(|(_, command, _)| testids::test_run(command))
-        .any(|pass| {
-            ids.iter()
-                .all(|t| testids::run_covers(&pass, &run.runner, t))
-        })
 }
 
 /// The excerpt a dead end is shown with, from its edits' `(id, excerpt)` in
@@ -602,62 +536,27 @@ pub fn build(
     let Intents { root, latest } = select_intents(&rows);
 
     let git = root_path.as_deref().and_then(git::head_info);
-    // Active failure: most recent FAIL not followed by a PASS of the same signature.
-    const OPEN_FAILURE: &str = "FROM commands c WHERE c.session_id = ?1 AND c.epoch = ?2 \
-         AND c.kind IN ('test', 'build', 'lint') AND c.outcome = 'FAIL' \
-         AND NOT EXISTS (SELECT 1 FROM commands d WHERE d.session_id = c.session_id AND d.epoch = c.epoch \
-           AND d.signature = c.signature AND d.outcome = 'PASS' \
-           AND (d.ts_ms > c.ts_ms OR (d.ts_ms = c.ts_ms AND d.id > c.id)))";
-    let open_rows: Vec<OpenFailureRow> = conn
-        .prepare_cached(&format!(
-            "SELECT c.id, c.kind, c.command_text, c.exit_code, c.excerpt, c.ts_ms, c.mentioned_paths \
-             {OPEN_FAILURE} ORDER BY c.ts_ms DESC, c.id DESC"
-        ))?
-        .query_map(params![sid, epoch], |r| {
-            Ok(OpenFailureRow {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                command: r.get(2)?,
-                exit_code: r.get(3)?,
-                excerpt: r.get(4)?,
-                ts_ms: r.get(5)?,
-                mentions: r.get(6)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    // A run of another signature can still have run the failing tests: the
-    // full suite after a focused run. The test statuses already count such a
-    // run as covering them (`testids::run_covers`); the failure agrees.
-    let passes: Vec<(i64, String, i64)> = conn
-        .prepare_cached(
-            "SELECT id, command_text, ts_ms FROM commands WHERE session_id = ?1 AND epoch = ?2 \
-             AND kind = 'test' AND outcome = 'PASS' ORDER BY ts_ms, id",
-        )?
-        .query_map(params![sid, epoch], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let open_rows: Vec<OpenFailureRow> = open_rows
-        .into_iter()
-        .filter(|f| !closed_by_covering_pass(f, &passes))
-        .collect();
-    let failure = open_rows.into_iter().next().map(|f| FailureView {
-        id: f.id,
-        kind: CommandKind::parse(&f.kind).unwrap_or(CommandKind::Test),
-        command: shell::display_command(&f.command).to_string(),
-        exit_code: f.exit_code,
-        excerpt: f
-            .excerpt
-            .map(|e| e.lines().map(str::to_string).collect())
-            .unwrap_or_default(),
-        ts_ms: f.ts_ms,
-        mentions: f
-            .mentions
-            .and_then(|m| serde_json::from_str(&m).ok())
-            .unwrap_or_default(),
-    });
+    // Active failure: the most recent one no later pass cleared.
+    let runs = runs::load(conn, sid, epoch, root_path.as_deref())?;
+    let failure = runs
+        .iter()
+        .rev()
+        .find(|r| r.outcome == Outcome::Fail && !r.cleared(&runs))
+        .map(|f| FailureView {
+            id: f.id,
+            kind: f.kind,
+            command: shell::display_command(&f.command).to_string(),
+            exit_code: f.exit_code,
+            excerpt: f.excerpt.lines().map(str::to_string).collect(),
+            ts_ms: f.ts_ms,
+            mentions: f
+                .mentions
+                .as_deref()
+                .and_then(|m| serde_json::from_str(m).ok())
+                .unwrap_or_default(),
+        });
 
-    let tests = test_statuses(conn, sid, epoch)?;
+    let tests = test_statuses(&runs);
 
     // Dead ends.
     let dead_rows: Vec<(i64, String, String, String, Option<String>, i64, Option<i64>)> = conn

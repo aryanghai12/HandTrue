@@ -21,7 +21,7 @@ untouched tree are what they claim.
 
 ```bash
 python bench/continuation/run.py --check          # what a live run needs; spends nothing
-HANDTRUE_ALLOW_LIVE_BENCHMARK=1 python bench/continuation/run.py --live \\
+HANDTRUE_ALLOW_LIVE_BENCHMARK=1 python bench/continuation/run.py --live \
     --results bench/results/<name>                # one task, three replicates
 python -m pytest bench/tests -q                   # the whole pipeline with a stand-in for Claude Code
 ```

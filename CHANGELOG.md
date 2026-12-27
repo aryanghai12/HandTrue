@@ -7,6 +7,43 @@ Velra, and the entries keep the names of their time. The format follows
 
 ## [Unreleased]
 
+Every source file and every promise in the documentation was checked against
+what the product does.
+
+### Fixed
+
+- **A pass no longer clears a failure it did not run.** `npm test` passing in
+  `api/` cleared a failure in `web/`, and `cargo test --lib` one of `cargo test`.
+  A check now belongs to the directory it ran in, which is shown (``PASSED
+  `npm test` in web``), and a narrower run clears nothing outside it. (D179, D180)
+- **"No changes since" is no longer said when a file was deleted.** (D178)
+- "N skipped" and "fewer tests ran than last time" are shown. They were
+  documented and never appeared. (D179)
+- **Two ways a secret could be stored.** The Git command recorded with an event
+  was not redacted, and the output of a command like `cat .env` was kept when
+  nothing in it looked like a secret. Records made before this version keep
+  what they hold; `handtrue disable --purge` deletes them. (D181)
+- Events could be lost when several threads met a corrupt database at once.
+  (D176)
+- A database damaged past its first page is moved aside and replaced, instead
+  of failing on every read. (D177)
+- Rules typed with a curly apostrophe ("Don’t touch …") are recognised. (D182)
+- A mention of "Next.js" is no longer taken for the agent's next step.
+- A co-author line in a message file is found when the file is attached to the
+  flag (`git commit -Fmsg.txt`).
+- `handtrue disable --purge` succeeds when there is nothing to delete.
+- `handtrue --version` names the right commit when installed from crates.io.
+
+### Added
+
+- More checks are recognised: Playwright, Cypress, Flutter, Dart, Bazel, Bats,
+  `test:*`, `lint` and `typecheck` scripts, workspaces of npm, pnpm and yarn,
+  Gradle subprojects, Pylint, and `python -m` linters. (D180)
+- Secrets of GitLab, npm, Hugging Face, PyPI, SendGrid and DigitalOcean, more
+  Slack tokens, and passwords in URLs without a user name are redacted.
+- `.envrc`, `*.env`, ECDSA and DSA keys, Java key stores, `.pgpass`, `.gnupg/` and
+  `.kube/` count as sensitive.
+
 ## [0.3.0] — 2026-12-27
 
 **Velra is now HandTrue.** Install `handtrue` and run `handtrue setup` once. It

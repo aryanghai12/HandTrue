@@ -7,10 +7,10 @@
 //! (DECISIONS D158).
 
 use crate::changes::{self, Changes};
-use crate::commands::{self, classify, ungrouped, without_redirections};
+use crate::commands::{classify, ungrouped, without_redirections};
 use crate::model::{CommandKind, Outcome};
 use crate::text::truncate_chars;
-use crate::{hash, paths, shell, snapshot, testids, time};
+use crate::{hash, paths, runs, shell, snapshot, testids, time};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
@@ -21,6 +21,10 @@ pub struct Check {
     pub signature: String,
     /// What ran, as typed, without its setup and redirections.
     pub scope: String,
+    /// Where, relative to the project; empty for its root ([`runs::Run::dir`]).
+    pub dir: String,
+    /// How a test run's command line reads.
+    pub test: Option<testids::TestRun>,
     pub outcome: Outcome,
     pub ts_ms: i64,
     /// The same check's last failure before this pass.
@@ -32,6 +36,15 @@ pub struct Check {
     /// Which session ran it: 0 for the one asked about, 1 for the one it was
     /// picked up from, and so on.
     pub generation: usize,
+}
+
+impl Check {
+    /// Where it ran, for a reader; nothing for the project's root. The name of
+    /// a directory is not trusted with the line it is printed on.
+    fn place(&self) -> Option<String> {
+        let dir = truncate_chars(&self.dir, 80).replace(|c: char| c.is_control() || c == '`', " ");
+        (!dir.trim().is_empty()).then_some(dir)
+    }
 }
 
 /// The command that ran, short enough to read: `pytest tests -q` for
@@ -87,55 +100,13 @@ pub fn checks(
     root: Option<&Path>,
     seen: &Changes,
 ) -> rusqlite::Result<Vec<Check>> {
-    struct Row {
-        id: i64,
-        kind: CommandKind,
-        signature: String,
-        command: String,
-        outcome: Outcome,
-        excerpt: String,
-        ts_ms: i64,
-    }
-    let rows: Vec<Row> = conn
-        .prepare_cached(
-            "SELECT id, kind, signature, command_text, outcome, COALESCE(excerpt, ''), ts_ms \
-             FROM commands WHERE session_id = ?1 AND epoch = ?2 \
-             AND kind IN ('test', 'build', 'lint') ORDER BY ts_ms, id",
-        )?
-        .query_map(params![session_id, epoch], |r| {
-            let kind = CommandKind::parse(&r.get::<_, String>(1)?).unwrap_or(CommandKind::Other);
-            let stored: String = r.get(2)?;
-            Ok(Row {
-                id: r.get(0)?,
-                kind,
-                // Again, for rows an older build wrote with redirections.
-                signature: match stored.split_once(':') {
-                    Some((_, ran)) => commands::signature(kind, ran),
-                    None => stored,
-                },
-                command: r.get(3)?,
-                outcome: Outcome::parse(&r.get::<_, String>(4)?).unwrap_or(Outcome::Unknown),
-                excerpt: r.get(5)?,
-                ts_ms: r.get(6)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let passes: Vec<(i64, String, i64)> = rows
-        .iter()
-        .filter(|r| r.outcome == Outcome::Pass && r.kind == CommandKind::Test)
-        .map(|r| (r.id, r.command.clone(), r.ts_ms))
-        .collect();
+    let rows = runs::load(conn, session_id, epoch, root)?;
     let mut out: Vec<Check> = Vec::new();
-    let mut seen_signatures: Vec<&str> = Vec::new();
     for (i, r) in rows.iter().enumerate().rev() {
-        if seen_signatures.contains(&r.signature.as_str()) {
+        if rows[i + 1..].iter().any(|later| later.repeats(r)) {
             continue;
         }
-        seen_signatures.push(&r.signature);
-        if r.outcome == Outcome::Fail
-            && (snapshot::passed_since(&r.command, &r.excerpt, (r.ts_ms, r.id), &passes)
-                || suite_passed_since(&r.command, (r.ts_ms, r.id), &passes))
-        {
+        if r.outcome == Outcome::Fail && r.cleared(&rows) {
             continue;
         }
         let failed_before_ms = (r.outcome == Outcome::Pass)
@@ -143,25 +114,25 @@ pub fn checks(
                 rows[..i]
                     .iter()
                     .rev()
-                    .find(|p| p.signature == r.signature && p.outcome == Outcome::Fail)
+                    .find(|p| p.repeats(r) && p.outcome == Outcome::Fail)
                     .map(|p| p.ts_ms)
             })
             .flatten();
         let mut weak = Vec::new();
         if r.outcome == Outcome::Pass {
-            let ran = ran(&r.excerpt);
             let before = rows[..i]
                 .iter()
                 .rev()
-                .filter(|p| p.signature == r.signature)
-                .find_map(|p| self::ran(&p.excerpt));
-            if let Some((_, skipped @ 1..)) = ran {
+                .filter(|p| p.repeats(r))
+                .find_map(|p| p.counts);
+            if let Some(skipped) = r.counts.map(|c| c.skipped).filter(|n| *n > 0) {
                 weak.push(format!("{skipped} skipped"));
             }
-            if let (Some((now, _)), Some((then, _))) = (ran, before) {
-                if now < then {
+            if let (Some(now), Some(then)) = (r.counts, before) {
+                if now.ran < then.ran {
                     weak.push(format!(
-                        "fewer tests ran than last time ({now}, was {then})"
+                        "fewer tests ran than last time ({}, was {})",
+                        now.ran, then.ran
                     ));
                 }
             }
@@ -171,6 +142,8 @@ pub fn checks(
             kind: r.kind,
             signature: r.signature.clone(),
             scope: stored_scope(r.kind, &r.command, &r.signature),
+            dir: r.dir.clone(),
+            test: r.test.clone(),
             outcome: r.outcome,
             ts_ms: r.ts_ms,
             failed_before_ms,
@@ -181,56 +154,21 @@ pub fn checks(
     Ok(out)
 }
 
-/// `(tests run, tests skipped)` from the one summary in `output`. `None` when
-/// there is none or more than one: the stored output may be cut, and a sum
-/// over part of it is not a count.
-fn ran(output: &str) -> Option<(u64, u64)> {
-    let mut found = None;
-    for l in output.lines() {
-        let words: Vec<&str> = l
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .collect();
-        let count = |names: &[&str]| -> Option<u64> {
-            words
-                .windows(2)
-                .filter(|w| names.contains(&w[1]))
-                .find_map(|w| w[0].parse().ok())
-        };
-        let Some(passed) = count(&["passed", "passing"]) else {
-            continue;
-        };
-        if found.is_some() {
-            return None;
-        }
-        let skipped = count(&["skipped", "ignored", "pending"]).unwrap_or(0);
-        found = Some((passed + count(&["failed", "failing"]).unwrap_or(0), skipped));
-    }
-    found
-}
-
-/// Whether the whole suite of the failing run's runner passed after it: a run
-/// that selects nothing ran whatever failed, named in the output or not.
-fn suite_passed_since(command: &str, failed: (i64, i64), passes: &[(i64, String, i64)]) -> bool {
-    let Some(run) = testids::test_run(command) else {
+/// Whether a run in `later` cleared `failed`, a failure of an earlier session
+/// that this one was picked up from ([`testids::run_covers`]).
+pub fn cleared_by(failed: &Check, later: &[Check]) -> bool {
+    let Some(test) = failed
+        .test
+        .as_ref()
+        .filter(|_| failed.outcome == Outcome::Fail)
+    else {
         return false;
     };
-    passes
+    later
         .iter()
-        .filter(|(id, _, ts)| (*ts, *id) > failed)
-        .filter_map(|(_, c, _)| testids::test_run(c))
-        .any(|p| p.runner == run.runner && p.positionals.is_empty() && p.selections.is_empty())
-}
-
-/// Whether the whole suite passed in `later` after `failed` did not. For checks
-/// of two sessions, of which only the scopes are at hand.
-pub fn cleared_by(failed: &Check, later: &[Check]) -> bool {
-    let passes: Vec<(i64, String, i64)> = later
-        .iter()
-        .filter(|c| c.outcome == Outcome::Pass && c.kind == CommandKind::Test)
-        .map(|c| (0, c.scope.clone(), c.ts_ms))
-        .collect();
-    failed.outcome == Outcome::Fail && suite_passed_since(&failed.scope, (failed.ts_ms, 0), &passes)
+        .filter(|c| c.outcome == Outcome::Pass && c.ts_ms > failed.ts_ms && c.dir == failed.dir)
+        .filter_map(|c| c.test.as_ref())
+        .any(|pass| testids::run_covers(pass, test, None))
 }
 
 /// The hash `path` had at `ts_ms`, where one was recorded: by an edit tool's
@@ -479,7 +417,10 @@ pub fn line(
             format!("HandTrue: {files} \u{b7} no check seen")
         });
     };
-    let name = name(&c.scope);
+    let name = match c.place() {
+        Some(dir) => format!("{} in {dir}", name(&c.scope)),
+        None => name(&c.scope),
+    };
     let at = when(c.ts_ms, now_ms, tz);
     let since = c.changed.as_ref().map(|f| {
         let code: Vec<&str> = f
@@ -581,6 +522,10 @@ pub fn fact(c: &Check, now_ms: i64, tz: i32) -> String {
             format!("changed since: {}{more}", shown.join(", "))
         }
     };
+    let what = match c.place() {
+        Some(dir) => format!("`{}` in {dir}", c.scope),
+        None => format!("`{}`", c.scope),
+    };
     match c.outcome {
         Outcome::Pass => {
             let before = c
@@ -591,14 +536,11 @@ pub fn fact(c: &Check, now_ms: i64, tz: i32) -> String {
                 [] => String::new(),
                 w => format!(" \u{b7} note: {}", w.join(", ")),
             };
-            format!(
-                "PASSED `{}` \u{b7} {at} \u{b7} {changed}{weak}{before}",
-                c.scope
-            )
+            format!("PASSED {what} \u{b7} {at} \u{b7} {changed}{weak}{before}")
         }
-        Outcome::Fail => format!("FAILED `{}` \u{b7} {at} \u{b7} {changed}", c.scope),
-        Outcome::Interrupted => format!("INTERRUPTED `{}` \u{b7} {at} \u{b7} no result", c.scope),
-        Outcome::Unknown => format!("RAN `{}` \u{b7} {at} \u{b7} result unclear", c.scope),
+        Outcome::Fail => format!("FAILED {what} \u{b7} {at} \u{b7} {changed}"),
+        Outcome::Interrupted => format!("INTERRUPTED {what} \u{b7} {at} \u{b7} no result"),
+        Outcome::Unknown => format!("RAN {what} \u{b7} {at} \u{b7} result unclear"),
     }
 }
 
@@ -655,6 +597,7 @@ pub fn claims_done(message: &str) -> bool {
         "almost",
     ];
     message
+        .replace('\u{2019}', "'")
         .split_inclusive(['.', '!', '?', '\n'])
         .any(|sentence| {
             if sentence.ends_with('?') {
@@ -681,6 +624,8 @@ mod tests {
             kind: classify(scope).kind,
             signature: scope.into(),
             scope: scope.into(),
+            dir: String::new(),
+            test: testids::test_run(scope),
             outcome,
             ts_ms: T,
             failed_before_ms: None,
@@ -768,18 +713,6 @@ mod tests {
     }
 
     #[test]
-    fn one_summary_is_a_count_and_two_are_not() {
-        assert_eq!(ran("== 12 passed, 3 skipped in 0.1s =="), Some((12, 3)));
-        assert_eq!(ran("== 1 failed, 12 passed in 0.1s =="), Some((13, 0)));
-        assert_eq!(
-            ran("test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured"),
-            Some((4, 1))
-        );
-        assert_eq!(ran("4 passed\n5 passed"), None);
-        assert_eq!(ran("ok"), None);
-    }
-
-    #[test]
     fn times_name_the_day_when_it_is_not_today() {
         assert_eq!(when(T, T + 1000, 0), "10:04");
         assert_eq!(when(T, T + 86_400_000, 0), "2026-09-12 10:04");
@@ -801,6 +734,7 @@ mod tests {
             "Next, finish the timeouts.",
             "Once that is done, run it.",
             "I looked at the code.",
+            "It isn\u{2019}t fixed.",
         ] {
             assert!(!claims_done(m), "{m}");
         }

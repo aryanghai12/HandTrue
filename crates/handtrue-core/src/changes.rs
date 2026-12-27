@@ -249,8 +249,19 @@ fn walk(root: &Path, since_ms: i64, max: usize, deadline: Option<Instant>) -> Ch
                 if !entry.file_type().is_some_and(|t| t.is_file()) {
                     return WalkState::Continue;
                 }
-                let Ok(meta) = entry.metadata() else {
-                    return WalkState::Continue;
+                let meta = match entry.metadata() {
+                    Ok(meta) => meta,
+                    // One that went away meanwhile is not a changed file; one
+                    // that cannot be read may be.
+                    Err(e) => {
+                        let gone = e
+                            .io_error()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                        if !gone {
+                            complete.store(false, Ordering::Relaxed);
+                        }
+                        return WalkState::Continue;
+                    }
                 };
                 let at = changed_ms(&meta);
                 if at <= since_ms {

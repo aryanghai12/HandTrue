@@ -487,7 +487,7 @@ pub fn lead_in(line: &str) -> Option<Region> {
     if !t.ends_with(':') && !opens("here") && !opens("below") && !opens("attached") {
         return None;
     }
-    let lower = t.to_ascii_lowercase();
+    let lower = t.to_ascii_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = lower
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
         .filter(|w| !w.is_empty())

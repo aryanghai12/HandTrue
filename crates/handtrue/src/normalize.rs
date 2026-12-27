@@ -5,7 +5,7 @@
 //! `tool_input` / `tool_response` stay as raw JSON until a field is needed.
 
 use handtrue_core::event::{limits, Payload};
-use handtrue_core::{paths, redact, text};
+use handtrue_core::{paths, redact, shell, text};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
@@ -358,6 +358,27 @@ pub fn redact_capped(s: &str, max_bytes: usize) -> String {
     text::prefix_bytes(&redacted, max_bytes).to_string()
 }
 
+/// Whether a command other than a test, build or lint run names a sensitive
+/// file (`cat .env`). What it printed may be that file, and a value with no
+/// telling name around it matches no detector, so its output is not stored.
+pub fn shows_sensitive_file(command: &str, dialect: shell::Dialect) -> bool {
+    use handtrue_core::model::CommandKind;
+    shell::tokenize_in(command, dialect).iter().any(|word| {
+        word.split(['=', '<', '>', '(', ')', '`', ';', ','])
+            .any(|w| !w.is_empty() && paths::is_sensitive(w))
+    }) && !matches!(
+        handtrue_core::commands::classify(command).kind,
+        CommandKind::Test | CommandKind::Build | CommandKind::Lint
+    )
+}
+
+/// The `Exit code N` an error starts with, without the output after it.
+pub fn status_line(error: &str) -> String {
+    let first = error.lines().next().unwrap_or("");
+    let status = first.trim_start().starts_with("Exit code");
+    if status { first } else { "" }.to_string()
+}
+
 /// The agent's message as stored: whole when short, else its beginning, where
 /// it says what it did, and its end, where it says what is left. Redacted
 /// before it is cut.
@@ -488,6 +509,32 @@ pub fn enforce_budget(p: &mut Payload, max_bytes: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_of_a_command_that_shows_a_sensitive_file() {
+        let posix = |c: &str| shows_sensitive_file(c, shell::Dialect::Posix);
+        for c in [
+            "cat .env",
+            "cd api && cat \"config/prod.env\" | head",
+            "head -3 ~/.ssh/id_ed25519",
+            "echo $(cat .env)",
+            "base64 <certs/server.pem",
+            "docker compose --env-file=.env config",
+            "git diff -- .env.local",
+        ] {
+            assert!(posix(c), "{c}");
+        }
+        for c in [
+            "cat src/env.rs",
+            "ls -la",
+            "source .env && npm test",
+            "pytest tests/test_secret.py",
+        ] {
+            assert!(!posix(c), "{c}");
+        }
+        assert_eq!(status_line("Exit code 1\nDB=hunter2"), "Exit code 1");
+        assert_eq!(status_line("DB=hunter2"), "");
+    }
 
     #[test]
     fn tolerates_wrong_types_and_unknown_fields() {
