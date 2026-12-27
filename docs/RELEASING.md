@@ -5,31 +5,21 @@ keeps the installers, the npm launcher and `cargo binstall` consistent.
 
 ## State
 
-**0.2.0** is published on GitHub Releases, npm and crates.io (2026-12-27), as
-`velra`. **0.3.0** is the first release as `handtrue`; see
-[The rename](#the-rename).
+**0.3.0** is published on GitHub Releases, npm and crates.io (2026-12-27). It is
+the first release as `handtrue`.
 
-Open before publishing it: [`E2E_CHECKLIST.md`](E2E_CHECKLIST.md) on a real
-Claude Code.
+Still open: [`E2E_CHECKLIST.md`](E2E_CHECKLIST.md) on a real Claude Code. 0.3.0
+went out without the full pass.
 
-## The rename
+## The old name
 
-Once, in this order. Nothing in the repository does it.
+Releases up to 0.2.0 are published as `velra`. The GitHub repository was renamed,
+and the npm package `velra` is deprecated and points here.
 
-1. Rename the GitHub repository to `HandTrue`, **before** this reaches `main`:
-   the installers, the launcher and every link use the new address. GitHub
-   redirects the old one, and `npx velra@0.2.0` keeps working, as long as no new
-   repository takes the name `velra`.
-2. `git remote set-url origin git@github.com:aryanghai12/HandTrue.git`
-3. Release 0.3.0 in the [order below](#order). `handtrue-core`, `handtrue` and the
-   npm package `handtrue` are new names: publishing claims them.
-4. Point the old packages to the new one. Do not unpublish or yank them:
-
-   ```bash
-   npm deprecate velra "Velra is now HandTrue: npx handtrue"
-   ```
-
-   crates.io has no such notice.
+- Never create a repository named `velra` on this account. GitHub redirects the
+  old address only while nothing has that name, and `npx velra@0.2.0`, its
+  installers and `cargo binstall velra` download through it.
+- Do not unpublish or yank the old packages.
 
 ## What depends on what
 
@@ -93,6 +83,10 @@ cargo check                               # nothing else should change
    npm login
    cd npm/handtrue && npm publish
    ```
+
+   npm asks for a one-time code in the browser. It can then take several minutes
+   until the package file is online: `npx` says `ETARGET` or `404` until then.
+   Wait; do not publish again.
 
 5. Homebrew has no tap yet. When it has one, fill the checksums of
    `install/homebrew/handtrue.rb` in from the release's `sha256.sum`.

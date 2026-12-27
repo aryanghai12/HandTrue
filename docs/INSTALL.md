@@ -38,9 +38,8 @@ verifies it. Release archives carry GitHub build-provenance attestations.
 ## Which version you get
 
 The installers, the npm launcher and `cargo binstall` fetch a **published
-GitHub release**, by default the latest one. The first under this name is
-**0.3.0**. Until it is out, [build from source](#build-from-source). Releases up
-to 0.2.0 are called `velra` ([From Velra](#from-velra)).
+GitHub release**, by default the latest one: **0.3.0** (2026-12-27), the first under this name.
+Releases up to 0.2.0 are called `velra` ([From Velra](#from-velra)).
 
 ## Install a prebuilt binary
 
