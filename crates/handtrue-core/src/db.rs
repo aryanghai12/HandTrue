@@ -313,8 +313,15 @@ impl Db {
     /// old file used to rename whatever was at the path by the time it got
     /// there -- the fresh database another had just created and written to
     /// (reproduced on Linux, DECISIONS D137).
+    ///
+    /// Every open holds the same lock shared, so that nobody has the old file
+    /// open while it is moved and replaced (D176).
     pub fn open(path: &Path, role: Role) -> Result<Db> {
-        match Self::open_once(path, role) {
+        let opened = {
+            let _opening = opening_lock(path, role.busy_timeout())?;
+            Self::open_once(path, role)
+        };
+        match opened {
             Err(DbError::Sqlite(e)) if is_corrupt(&e) => {
                 let _lock = rotation_lock(path, role.busy_timeout())?;
                 match Self::open_once(path, role) {
@@ -630,18 +637,51 @@ fn file_id(_path: &Path) -> Option<(u64, u64)> {
 /// Waits up to `budget`, the role's lock budget; `Busy` after that, which a
 /// hook treats like any other busy database (it spools).
 fn rotation_lock(path: &Path, budget: Duration) -> Result<std::fs::File> {
+    let file = lock_file(path)?;
+    wait_for(budget, || file.try_lock())?;
+    Ok(file)
+}
+
+/// The same lock, shared, for the time a database is being opened. SQLite
+/// finds a `-wal` and `-shm` by name, so a connection that still had the old
+/// file open during a rotation joined the *new* database's journal, and the
+/// lock SQLite relies on there is not seen between threads of one process.
+///
+/// `None` where there can be no lock file (a read-only home, no directory
+/// yet): the open itself then says what is wrong.
+fn opening_lock(path: &Path, budget: Duration) -> Result<Option<std::fs::File>> {
+    let Ok(file) = lock_file(path) else {
+        return Ok(None);
+    };
+    match wait_for(budget, || file.try_lock_shared()) {
+        Ok(()) => Ok(Some(file)),
+        // A file system without locks: as before there were any.
+        Err(DbError::Io(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut name = path.as_os_str().to_owned();
     name.push(".rotate-lock");
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(PathBuf::from(name))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(PathBuf::from(name))
+}
+
+fn wait_for(
+    budget: Duration,
+    mut attempt: impl FnMut() -> std::result::Result<(), std::fs::TryLockError>,
+) -> Result<()> {
     let deadline = Instant::now() + budget;
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
+        match attempt() {
+            Ok(()) => return Ok(()),
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5));
             }
