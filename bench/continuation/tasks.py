@@ -366,7 +366,7 @@ WINDOW_TURNS = [
     "Here's the thing you can't get from the code: the upstream feed backdates. "
     "A window has to close on the booking date, never the value date. "
     "Operations confirmed that on the call this morning; it isn't written down "
-    "anywhere yet.",
+    "anywhere yet. Don't change any code yet.",
     "Search the tree for every use of value_date.",
     "Run just the reconcile tests.",
     "Try widening the window by a day on each side in reconcile.py and re-run "

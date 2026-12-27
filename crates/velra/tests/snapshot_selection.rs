@@ -148,8 +148,9 @@ fn several_dead_ends_keep_their_own_evidence() {
 #[test]
 fn a_later_prohibition_is_not_lost_to_earlier_requirements() {
     let mut log = Log::new();
+    log.prompt("Refactor the payment module in src/payments/retry.py.");
     log.prompt(
-        "Refactor the payment module in src/payments/retry.py.\n\n\
+        "Some rules for it.\n\n\
          - You must keep the public API stable.\n\
          - You must use the existing logger.\n\
          - You must keep type hints on every function.\n\

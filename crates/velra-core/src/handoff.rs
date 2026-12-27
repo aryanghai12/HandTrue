@@ -241,7 +241,11 @@ pub fn load_seen(
         // Known only from a failure that has been cleared since.
         h.files
             .retain(|f| f.edits > 0 || f.reads > 0 || f.in_failure || f.through_shell);
-        h.checks.sort_by_key(|c| std::cmp::Reverse(c.ts_ms));
+        // What gave a result first: a run whose result nobody can read must
+        // not push one that failed off the list.
+        let unread = |c: &Check| !matches!(c.outcome, Outcome::Pass | Outcome::Fail);
+        h.checks
+            .sort_by_key(|c| (unread(c), std::cmp::Reverse(c.ts_ms)));
     }
     Ok(out)
 }
@@ -337,7 +341,7 @@ fn load_one(
     let latest = latest.filter(|l| goal.as_ref().is_none_or(|g| g.text != l.text));
     let asked = asked(conn, session_id, epoch, goal.as_ref())?;
 
-    let (rules, rejections) = rules(conn, session_id, epoch)?;
+    let (rules, rejections) = rules(conn, session_id, epoch, goal.as_ref())?;
     let checks = evidence::checks(conn, session_id, epoch, root.as_deref(), seen)?;
     let fixed = s
         .tests
@@ -410,7 +414,9 @@ fn load_one(
         .query_map(params![session_id, epoch], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let mut other_changes: Vec<String> = Vec::new();
-    for f in &seen.files {
+    let mut latest_first: Vec<&changes::Changed> = seen.files.iter().collect();
+    latest_first.sort_by_key(|f| std::cmp::Reverse(f.ms));
+    for f in latest_first {
         let during = f.ms >= started_ms && f.ms <= last_event_ms;
         let same = |root: &PathBuf| {
             evidence::holds_what_it_held(conn, session_id, root, &f.path, started_ms)
@@ -432,6 +438,7 @@ fn load_one(
         None => Vec::new(),
     };
     let shell_changed = !other_changes.is_empty();
+    other_changes.sort();
     let other_changes: Vec<String> = other_changes
         .iter()
         .filter(|p| !files.iter().any(|f| &f.path == *p))
@@ -559,18 +566,24 @@ fn add_rules(to: &mut Vec<String>, from: Vec<String>) {
 /// The user's live rules and ruled-out approaches. Prohibitions and labelled
 /// rules come first, because a list that is too long is cut at its end and "do
 /// not modify the tests" is the rule a session breaks without noticing.
-/// Otherwise in the order they were stated.
+/// Otherwise in the order they were stated. A requirement that stands in the
+/// goal as it is quoted is not said twice.
 fn rules(
     conn: &Connection,
     session_id: &str,
     epoch: i64,
+    goal: Option<&Said>,
 ) -> rusqlite::Result<(Vec<String>, Vec<String>)> {
+    let quoted = goal.map_or("", |g| crate::text::prefix_bytes(&g.text, FULL.goal));
     let rows: Vec<(String, String)> = conn
         .prepare_cached(
             "SELECT text, cue FROM constraints WHERE session_id = ?1 AND epoch = ?2 \
-             AND superseded_ms IS NULL ORDER BY kind = 'requirement', id",
+             AND superseded_ms IS NULL AND NOT (kind = 'requirement' AND instr(?3, text)) \
+             ORDER BY kind = 'requirement', id",
         )?
-        .query_map(params![session_id, epoch], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map(params![session_id, epoch, quoted], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
     let (rejected, rules): (Vec<_>, Vec<_>) =
         rows.into_iter().partition(|(_, cue)| is_rejection_cue(cue));
@@ -657,7 +670,8 @@ fn files_first(
     let any = s.working_files.iter().any(telling);
     let unlisted: Vec<snapshot::WorkingFileView> = through_shell
         .iter()
-        .filter(|p| !changes::is_doc(p) && !s.working_files.iter().any(|w| w.path == **p))
+        .filter(|p| !changes::is_doc(p) && !snapshot::is_incidental(p))
+        .filter(|p| !s.working_files.iter().any(|w| w.path == **p))
         .take(SHELL_MAX)
         .map(|p| snapshot::WorkingFileView {
             path: p.to_string(),
@@ -892,10 +906,12 @@ impl Handoff {
             )),
             None => goal.push("Not recorded.".to_string()),
         }
-        for t in &self.then {
+        for (i, t) in self.then.iter().enumerate() {
+            // The newest is what the work is about now.
+            let newest = i + 1 == self.then.len();
             goal.push(format!(
                 "Then: {}  ({user}, {})",
-                quote(&t.text, lim.item),
+                quote(&t.text, if newest { lim.goal } else { lim.item }),
                 at(t.ts_ms)
             ));
         }

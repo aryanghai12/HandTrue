@@ -580,6 +580,40 @@ fn an_attempt_through_the_shell_and_the_users_directions_are_handed_on() {
     assert!(!text.contains("Changed without the edit tools"), "{text}");
 }
 
+/// A run nobody can read does not push a result off the list, and neither a lock
+/// file nor a requirement the goal already states takes a line.
+#[test]
+fn what_says_least_takes_no_room() {
+    let mut a = Agent::new();
+    a.session(A);
+    a.prompt("Bump the parser in this repository. Make sure every caller still compiles.");
+    a.fails(
+        "pytest tests/test_a.py",
+        "FAILED tests/test_a.py::test_a - x\n1 failed",
+    );
+    for i in 0..10 {
+        a.passes(&format!("pytest tests/t{i}.py | head -1"), "collecting ...");
+    }
+    tick();
+    a.tool("Bash", json!({"command": "cargo update"}), |env| {
+        env.write_file("Cargo.lock", "[[package]]\n");
+        env.write_file("src/lib.rs", "fn parse() {}\n");
+        Ok(json!({"stdout": "", "stderr": "", "interrupted": false}))
+    });
+    a.batch();
+    let text = a.pickup(B, "");
+    has(
+        &text,
+        &[
+            "[CHECKED]\n- FAILED `pytest tests/test_a.py`",
+            "- src/lib.rs (1 lines; changed through the shell)",
+            "Changed without the edit tools: Cargo.lock",
+        ],
+    );
+    assert!(!text.contains("- Cargo.lock"), "{text}");
+    assert!(!text.contains("[THE USER'S RULES]"), "{text}");
+}
+
 /// A failure the next session cleared is not handed on, and the files it named
 /// are not where the work is.
 #[test]

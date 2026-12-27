@@ -469,7 +469,7 @@ pub fn dead_end_evidence(
 }
 
 /// Files in an installed, generated or cache directory: a dependency's
-/// source, a virtualenv, a build tree. Reading them is how an agent looks
+/// source, a virtualenv, a build tree; and lock files. Reading them is how an agent looks
 /// something up, not what the task is about, and they rank below every
 /// project file (`rank`).
 pub fn is_incidental(path: &str) -> bool {
@@ -477,7 +477,19 @@ pub fn is_incidental(path: &str) -> bool {
         return true;
     }
     let comps: Vec<&str> = path.split(['/', '\\']).collect();
-    comps.contains(&".venv")
+    const LOCKS: &[&str] = &[
+        "Cargo.lock",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "poetry.lock",
+        "uv.lock",
+        "go.sum",
+        "Gemfile.lock",
+        "composer.lock",
+    ];
+    comps.last().is_some_and(|name| LOCKS.contains(name))
+        || comps.contains(&".venv")
         || comps
             .windows(2)
             .any(|w| w[0] == "target" && matches!(w[1], "debug" | "release" | "doc" | "tmp"))
