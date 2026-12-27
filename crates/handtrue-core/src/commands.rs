@@ -30,23 +30,21 @@ fn classify_words(words: &[String]) -> CommandKind {
                 || (arg(1).rsplit(['/', '\\']).next() == Some("manage.py") && arg(2) == "test")
             {
                 Test
+            } else if arg(1) == "-m" && LINTERS.contains(&arg(2)) {
+                Lint
             } else {
                 Other
             }
         }
-        "npm" | "pnpm" | "yarn" | "bun" => {
-            let (a, b) = (arg(1), arg(2));
-            let script = if a == "run" { b } else { a };
-            if script == "test" || script.starts_with("test:") || (w0 == "npm" && a == "t") {
-                Test
-            } else if a == "build" || (a == "run" && b == "build") {
-                Build
-            } else {
-                Other
-            }
-        }
+        "npm" | "pnpm" | "yarn" | "bun" => match package_script(words) {
+            Some((at, script)) => script_kind(&w0, runs_script(&words[1..at]), script),
+            None => Other,
+        },
         "deno" if arg(1) == "test" => Test,
         "node" if has("--test") => Test,
+        "playwright" | "flutter" | "dart" | "bazel" | "bazelisk" if arg(1) == "test" => Test,
+        "cypress" if arg(1) == "run" => Test,
+        "bats" => Test,
         "cargo" => match arg(1 + usize::from(arg(1).starts_with('+'))) {
             "test" | "nextest" => Test,
             "build" | "check" => Build,
@@ -74,9 +72,18 @@ fn classify_words(words: &[String]) -> CommandKind {
             }
         }
         "gradle" | "gradlew" => {
-            if has("test") {
+            // `test`, `:app:test`.
+            if words
+                .iter()
+                .skip(1)
+                .any(|a| a.rsplit(':').next() == Some("test"))
+            {
                 Test
-            } else if has("build") {
+            } else if words
+                .iter()
+                .skip(1)
+                .any(|a| a.rsplit(':').next() == Some("build"))
+            {
                 Build
             } else {
                 Other
@@ -105,12 +112,80 @@ fn classify_words(words: &[String]) -> CommandKind {
             }
         }
         "tsc" => Build,
-        "eslint" | "ruff" | "flake8" | "mypy" | "pyright" | "golangci-lint" | "rubocop"
-        | "biome" => Lint,
+        // Formats, unless it is told to look only.
+        "ruff" if arg(1) == "format" && !has("--check") => Other,
+        w if LINTERS.contains(&w) => Lint,
         "prettier" if has("--check") => Lint,
         "git" => Git,
         _ => Other,
     }
+}
+
+const LINTERS: &[&str] = &[
+    "eslint",
+    "ruff",
+    "flake8",
+    "mypy",
+    "pyright",
+    "pylint",
+    "golangci-lint",
+    "rubocop",
+    "biome",
+];
+
+/// Whether the words between a package manager and a name say it is a script.
+pub(crate) fn runs_script(before: &[String]) -> bool {
+    before.iter().any(|w| w == "run" || w == "run-script")
+}
+
+/// What a `package.json` script of this name does. `run`: named after `run`,
+/// as npm wants it for any but its own few.
+fn script_kind(manager: &str, run: bool, script: &str) -> CommandKind {
+    let is = |name: &str| {
+        script
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '-', '_']))
+    };
+    if is("test") || (manager == "npm" && script == "t" && !run) {
+        CommandKind::Test
+    } else if script == "build" {
+        CommandKind::Build
+    } else if (run || manager != "npm")
+        && (is("lint") || is("typecheck") || is("type-check"))
+        && !script.contains("fix")
+    {
+        CommandKind::Lint
+    } else {
+        CommandKind::Other
+    }
+}
+
+/// The script a package manager's command line runs, and where its name
+/// stands: past `run` and the manager's own flags (`npm --prefix web test`,
+/// `pnpm --filter web test`, `yarn workspace web test`).
+pub(crate) fn package_script(words: &[String]) -> Option<(usize, &str)> {
+    const WITH_VALUE: &[&str] = &[
+        "--prefix",
+        "-C",
+        "--dir",
+        "--cwd",
+        "--filter",
+        "-F",
+        "-w",
+        "--workspace",
+    ];
+    let mut i = 1;
+    while let Some(w) = words.get(i).map(String::as_str) {
+        i += match w {
+            // pnpm's `-w` (the workspace root) takes no value.
+            "-w" if exe_basename(&words[0]) == "pnpm" => 1,
+            _ if WITH_VALUE.contains(&w) => 2,
+            _ if w.starts_with('-') || matches!(w, "run" | "run-script") => 1,
+            "workspace" if exe_basename(&words[0]) == "yarn" => 2,
+            _ => return Some((i, w)),
+        };
+    }
+    None
 }
 
 /// `python`, `python3`, `python3.12`, `py`.

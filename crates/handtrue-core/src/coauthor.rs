@@ -173,6 +173,20 @@ fn writes_message(words: &[String]) -> bool {
         && matches!(word(2), "create" | "edit" | "merge")
 }
 
+/// The file in `-Fmsg.txt` and `-aF msg.txt`: short flags written together.
+fn short_file(word: &str, next: Option<&String>) -> Option<String> {
+    let flags = word.strip_prefix('-').filter(|f| !f.starts_with('-'))?;
+    let at = flags.find('F')?;
+    // Behind a flag that takes the rest as its value, `F` is text: `-mFix`.
+    if flags[..at].contains(['m', 'C', 'c', 't', 'S', 'u', 'b', 'B', 'H', 'R']) {
+        return None;
+    }
+    match &flags[at + 1..] {
+        "" => next.cloned(),
+        file => Some(file.to_string()),
+    }
+}
+
 /// The file a message is read from, when it is one (`-` is standard input).
 fn message_file(words: &[String]) -> Option<String> {
     let mut i = 0;
@@ -182,7 +196,8 @@ fn message_file(words: &[String]) -> Option<String> {
             _ => w
                 .strip_prefix("--file=")
                 .or_else(|| w.strip_prefix("--body-file="))
-                .map(str::to_string),
+                .map(str::to_string)
+                .or_else(|| short_file(w, words.get(i + 1))),
         };
         if let Some(v) = value.filter(|v| v != "-") {
             return Some(v);
@@ -249,6 +264,10 @@ mod tests {
         }
         let read = |p: &str| (p == "msg.txt").then(|| format!("x\n\n{AI}\n"));
         assert!(in_command("git commit --file=msg.txt", Dialect::Posix, &read).is_some());
+        assert!(in_command("git commit -Fmsg.txt", Dialect::Posix, &read).is_some());
+        assert!(in_command("git commit -aF msg.txt", Dialect::Posix, &read).is_some());
+        assert!(in_command("git commit -m Fmsg.txt", Dialect::Posix, &read).is_none());
+        assert!(in_command("git commit -mFmsg.txt", Dialect::Posix, &read).is_none());
         let ps = "git commit -m @'\nfix\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n'@";
         assert!(in_command(ps, Dialect::PowerShell, &|_| None).is_some());
     }

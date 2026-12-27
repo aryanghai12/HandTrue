@@ -195,6 +195,11 @@ fn enable_takes_over_record_choices_hooks_skill_and_state_files() {
     assert_eq!(m.read(&m.settings()), MINE);
     assert!(!m.skill().exists() && !m.repo.join(".handtrue").exists());
 
+    // A purge with nothing left to delete is not a failure.
+    let m2 = Machine::with_velra().0;
+    let out = m2.ok(&["disable", "--purge", "--yes"]);
+    assert!(!out.contains("Could not"), "{out}");
+
     // A purged record does not come back.
     let out = m.ok(&["disable", "--purge", "--yes"]);
     assert!(out.contains(".velra"), "{out}");

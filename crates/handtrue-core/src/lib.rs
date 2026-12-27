@@ -23,6 +23,7 @@ pub mod redact;
 pub mod reducer;
 pub mod revert;
 pub mod runner;
+pub mod runs;
 pub mod sessions;
 pub mod shell;
 pub mod snapshot;

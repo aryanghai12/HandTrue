@@ -45,7 +45,7 @@ the default permissions of your user profile; HandTrue sets no ACLs of its own.
 | `backups/` | copies of your Claude Code settings file, taken before each edit |
 | `state.json`, `options.json`, `disabled` | what `enable` did; which parts are off; the kill switch |
 | `state-files/` | which repositories hold a state file |
-| `handtrue.db.corrupt-*` | a database moved aside because SQLite reported it corrupt |
+| `handtrue.db.corrupt-*` | a database moved aside because it was damaged |
 
 Inside a repository HandTrue writes only `.handtrue/STATE.md`, a redacted summary of
 the current work, and only once `.handtrue/` is in that clone's
@@ -95,24 +95,31 @@ Matches become `[REDACTED:<kind>]`. The detectors (`crates/handtrue-core/src/red
 | `private_key` | PEM and PGP private key blocks |
 | `aws_access_key`, `aws_secret_key` | AWS access key ids; secret-key assignments |
 | `github_token` | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` tokens |
+| `gitlab_token`, `npm_token`, `pypi_token`, `huggingface_token`, `sendgrid_key`, `digitalocean_token` | those providers' key formats |
 | `api_key` | `sk-` and `sk-ant-` style keys |
 | `slack_token`, `google_api_key`, `stripe_key` | those providers' key formats |
 | `jwt` | JSON Web Tokens |
-| `url_credentials` | `scheme://user:password@host` |
+| `url_credentials` | `scheme://user:password@host`, with or without the user |
 | `bearer_token`, `basic_auth` | `Authorization: Bearer …` and `Basic …` headers, including `Proxy-Authorization` |
 | `cli_credential` | a credential passed as a flag's argument: `--password …`, `--token=…`, `--api-key …` |
 | `generic_secret` | `key`/`secret`/`token`/`password`/`auth` `=` or `:` assignments |
 
 **Sensitive paths** are recorded as path and hash only; no excerpt of their
-contents is stored or rendered: `.env`, `.env.*`, `*.pem`, `*.key`,
-`*.p12`, `*.pfx`, `*.kdbx`, `id_rsa*`, `id_ed25519*`, `.npmrc`, `.pypirc`,
-`.netrc`, names containing `credentials` or `secret`, and anything under
-`.ssh/` or `.aws/`.
+contents is stored or rendered: `.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`,
+`*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, `id_rsa*`, `id_ed25519*`,
+`id_ecdsa*`, `id_dsa*`, `.npmrc`, `.pypirc`, `.netrc`, `.pgpass`, names containing
+`credentials` or `secret`, and anything under `.ssh/`, `.aws/`, `.gnupg/` or `.kube/`.
+
+When a command names such a file (`cat .env`), its output is not stored either.
+Tests, builds and linters are the exception: their output is the evidence, and
+is redacted by the patterns above. A command that reaches the file without
+naming it (`cat .e*`, a script) is not recognised.
 
 Tests plant secrets in prompts, commands, output and file edits, and check
 that none reaches the database, the spool, a handoff or any printed output
 (`security::a_planted_secret_reaches_no_persisted_or_printed_surface`,
-`j1_secrets_never_reach_the_database_or_the_handoff`).
+`j1_secrets_never_reach_the_database_or_the_handoff`,
+`a_git_command_and_a_sensitive_file_printed_leave_nothing_behind`).
 
 ## What crosses from one session to another
 

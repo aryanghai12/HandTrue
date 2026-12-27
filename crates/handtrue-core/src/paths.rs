@@ -156,6 +156,8 @@ pub fn is_sensitive(path: &str) -> bool {
     let in_dir = |d: &str| comps[..comps.len() - 1].contains(&d);
     name == ".env"
         || name.starts_with(".env.")
+        || name.ends_with(".env")
+        || name == ".envrc"
         || name.ends_with(".pem")
         || name.ends_with(".key")
         || name.ends_with(".p12")
@@ -163,6 +165,11 @@ pub fn is_sensitive(path: &str) -> bool {
         || name.ends_with(".kdbx")
         || name.starts_with("id_rsa")
         || name.starts_with("id_ed25519")
+        || name.starts_with("id_ecdsa")
+        || name.starts_with("id_dsa")
+        || name.ends_with(".jks")
+        || name.ends_with(".keystore")
+        || name == ".pgpass"
         || name == ".npmrc"
         || name == ".pypirc"
         || name == ".netrc"
@@ -170,6 +177,8 @@ pub fn is_sensitive(path: &str) -> bool {
         || name.contains("secret")
         || in_dir(".ssh")
         || in_dir(".aws")
+        || in_dir(".gnupg")
+        || in_dir(".kube")
 }
 
 #[cfg(test)]
@@ -268,6 +277,14 @@ mod tests {
             "home/.ssh/config",
             ".aws/config",
             "vault.kdbx",
+            "deploy/prod.env",
+            ".envrc",
+            "id_ecdsa",
+            "release.jks",
+            "app/debug.keystore",
+            ".pgpass",
+            ".kube/config",
+            ".gnupg/secring.gpg",
         ] {
             assert!(is_sensitive(p), "{p}");
         }
@@ -276,6 +293,7 @@ mod tests {
             "environment.ts",
             "keyboard.rs",
             "docs/env.md",
+            "src/kube/config.rs",
         ] {
             assert!(!is_sensitive(p), "{p}");
         }

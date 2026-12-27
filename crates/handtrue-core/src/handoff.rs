@@ -204,7 +204,12 @@ pub fn load(
     deadline: Option<Instant>,
 ) -> rusqlite::Result<Option<Handoff>> {
     let seen = match root(conn, session_id)? {
-        Some(root) => changes::since(&root, since_ms(conn, session_id)?, deadline),
+        Some(root) => {
+            let project: String = conn
+                .prepare_cached("SELECT project_id FROM sessions WHERE session_id = ?1")?
+                .query_row([session_id], |r| r.get(0))?;
+            changes::look(conn, &project, &root, since_ms(conn, session_id)?, deadline)?
+        }
         None => Changes::unknown(),
     };
     load_seen(conn, session_id, now_ms, tz, &seen)
@@ -278,7 +283,10 @@ fn merge(mut newer: Handoff, older: Handoff) -> Handoff {
     newer.rules = rules;
     add_rules(&mut newer.rejections, older.rejections);
     for c in older.checks {
-        let again = newer.checks.iter().any(|n| n.signature == c.signature);
+        let again = newer
+            .checks
+            .iter()
+            .any(|n| n.signature == c.signature && n.dir == c.dir);
         if !again && !evidence::cleared_by(&c, &newer.checks) {
             newer.checks.push(c);
         }
@@ -619,6 +627,25 @@ fn tried_line(d: &snapshot::DeadEndView, now_ms: i64, tz: i32) -> String {
     )
 }
 
+/// `text` cut after each line and each sentence. A stop inside a word
+/// (`Next.js`, `client.py`) ends none.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let ends = c == '\n'
+            || (matches!(c, '.' | '!' | '?')
+                && chars.peek().is_none_or(|(_, n)| n.is_whitespace()));
+        if ends {
+            out.push(&text[start..i + c.len_utf8()]);
+            start = i + c.len_utf8();
+        }
+    }
+    out.push(&text[start..]);
+    out
+}
+
 /// The sentence of an agent's message that says what comes next.
 fn next_step(message: &str) -> Option<String> {
     const CUES: &[&str] = &[
@@ -632,12 +659,22 @@ fn next_step(message: &str) -> Option<String> {
         "haven't",
         "follow-up",
     ];
-    message
-        .split_inclusive(['\n', '.', '!', '?'])
+    sentences(message)
+        .into_iter()
         .map(|s| s.trim().trim_start_matches(['-', '*', '#', ' ']))
         .find(|s| {
-            let l = s.to_lowercase();
-            s.chars().count() > 12 && !s.ends_with('?') && CUES.iter().any(|c| l.contains(c))
+            let l = s.to_lowercase().replace('\u{2019}', "'");
+            // Whole words: "Next.js" is not a next step.
+            let word = |c: &str| {
+                l.match_indices(c).any(|(i, _)| {
+                    let edge = |ch: Option<char>| ch.is_none_or(|ch| !ch.is_alphanumeric());
+                    let rest = &l[i + c.len()..];
+                    edge(l[..i].chars().next_back())
+                        && edge(rest.chars().next())
+                        && !rest.starts_with(".js")
+                })
+            };
+            s.chars().count() > 12 && !s.ends_with('?') && CUES.iter().any(|c| word(c))
         })
         .map(collapse_whitespace)
 }
@@ -1251,7 +1288,7 @@ pub fn entries(
     let root = reducer::project_root(conn, project_id)?.filter(|r| r.is_dir());
     let since = chosen.iter().map(|(s, _)| s.started_ms).min();
     let seen = match (&root, since) {
-        (Some(root), Some(since)) => changes::since(root, since, deadline),
+        (Some(root), Some(since)) => changes::look(conn, project_id, root, since, deadline)?,
         _ => Changes::unknown(),
     };
     let mut out = Vec::new();
@@ -1363,6 +1400,12 @@ mod tests {
             Some("Next is `retry_backoff()`.")
         );
         assert_eq!(next_step("All done."), None);
+        assert_eq!(next_step("I upgraded the site to Next.js 15 today."), None);
+        assert_eq!(next_step("The context of the call is kept."), None);
+        assert_eq!(
+            next_step("Fixed `client.py`. Remaining work is in retry.py and api.py.").as_deref(),
+            Some("Remaining work is in retry.py and api.py.")
+        );
         assert_eq!(
             joined(vec![(50, 52), (60, 60), (200, 200)], 210),
             [(42, 68), (192, 208)]

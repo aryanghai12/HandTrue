@@ -7,7 +7,7 @@ use crate::log;
 use crate::normalize::{self, FileResponse, HookInput, ShellResponse, ToolInput};
 use crate::options::{Feature, Options};
 use crate::{gitcmd, held, pickup, settings, statefile};
-use handtrue_core::db::{Db, DbError, Role};
+use handtrue_core::db::{is_corrupt, Db, DbError, Role};
 use handtrue_core::event::{
     limits, FileObservation, GitObservation, NewEvent, Payload, ProjectInfo,
 };
@@ -537,14 +537,19 @@ impl<'a> Ctx<'a> {
         self.started + Duration::from_millis(ms)
     }
 
-    /// Folds what is recorded into the ledger's tables. Whether all of it is.
-    fn catch_up(&self, db: &mut Db, with_spool: bool) -> bool {
+    /// Folds what is recorded into the ledger's tables. Whether all of it is;
+    /// an error when the ledger cannot be read.
+    fn catch_up(&self, db: &mut Db, with_spool: bool) -> Result<bool, DbError> {
         let opts = ReduceOptions {
             deadline: Some(self.at(LOOK_UNTIL_MS)),
             batch: 50,
             spool_dir: with_spool.then(|| home::spool_dir(self.home)),
         };
-        reducer::reduce(&mut db.conn, &opts).is_ok_and(|s| s.caught_up)
+        match reducer::reduce(&mut db.conn, &opts) {
+            Ok(s) => Ok(s.caught_up),
+            Err(DbError::Busy) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Adds `text` to the conversation, if nothing was written yet.
@@ -815,9 +820,12 @@ mention this.";
 /// message. Without it -- no time, no database -- the skill has the agent run
 /// `handtrue pickup` instead.
 fn pick_up(ctx: &Ctx<'_>, db: &mut Db, arg: &str) {
-    let caught_up = ctx.catch_up(db, true);
-    if !caught_up && Instant::now() >= ctx.at(LOOK_UNTIL_MS) {
-        return;
+    // A damaged database has nothing to say about earlier work; `handtrue
+    // pickup`, which the skill runs then, replaces it and says so.
+    match ctx.catch_up(db, true) {
+        Err(_) => return,
+        Ok(false) if Instant::now() >= ctx.at(LOOK_UNTIL_MS) => return,
+        Ok(_) => {}
     }
     let request = pickup::Request {
         project_id: &ctx.project_id,
@@ -1029,6 +1037,21 @@ fn ask_to_amend(ctx: &Ctx<'_>, command: &str) {
     ));
 }
 
+/// What a git command does, before any file is looked at: this much is in the
+/// event from the start, so a deadline costs only the hashes. The text is a
+/// piece of the command line, which can hold a credential (`git -c
+/// http.extraHeader=…`), and is redacted like it.
+fn git_observation(effects: &shell::GitEffects) -> GitObservation {
+    GitObservation {
+        restore: effects
+            .restore
+            .as_deref()
+            .map(|r| normalize::redact_capped(r, limits::COMMAND)),
+        commit: effects.commit,
+        files: Vec::new(),
+    }
+}
+
 fn pre_tool_use(ctx: &Ctx<'_>) -> Result<(), String> {
     let tool = ctx.tool_name().to_string();
     let ti = ToolInput::parse(ctx.input.tool_input);
@@ -1086,6 +1109,7 @@ fn pre_tool_use(ctx: &Ctx<'_>) -> Result<(), String> {
         command: Some(normalize::redact_capped(command, limits::COMMAND)),
         cwd: ctx.input.cwd.clone(),
         cwd_real: ctx.cwd_real(),
+        git: Some(git_observation(&effects)),
         ..Default::default()
     };
     // Armed without its file hashes, which need the database: a deadline
@@ -1093,12 +1117,9 @@ fn pre_tool_use(ctx: &Ctx<'_>) -> Result<(), String> {
     arm_pending(home::spool_dir(ctx.home), &ctx.new_event(payload.clone()));
     match ctx.open_db(Role::HookAppend) {
         Some(mut db) => {
-            let files = hash_session_files(&db.conn, &ctx.session_id, &ctx.root);
-            payload.git = Some(GitObservation {
-                restore: effects.restore,
-                commit: effects.commit,
-                files,
-            });
+            if let Some(git) = payload.git.as_mut() {
+                git.files = hash_session_files(&db.conn, &ctx.session_id, &ctx.root);
+            }
             normalize::enforce_budget(&mut payload, limits::PAYLOAD);
             let ev = ctx.new_event(payload);
             ctx.append_with(&mut db, &ev);
@@ -1122,7 +1143,6 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
         payload.error_type = ctx.input.error_type.clone();
         payload.is_interrupt = ctx.input.is_interrupt;
     }
-    let mut git_effects = None;
     if tools::is_edit(&tool) {
         if let Some(target) = ti.target_path() {
             let abs = ctx.resolve(target);
@@ -1162,9 +1182,14 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
             )
             .to_string()
         });
-        payload.path = ti.path.clone().or_else(|| ti.file_path.clone());
+        payload.path = ti
+            .path
+            .as_deref()
+            .or(ti.file_path.as_deref())
+            .map(|p| normalize::redact_capped(p, limits::COMMAND));
     } else if tools::is_shell(&tool) {
         let command = ti.command.clone().unwrap_or_default();
+        let dialect = shell::Dialect::for_tool(&tool);
         payload.command = Some(normalize::redact_capped(&command, limits::COMMAND));
         payload.cwd = ctx.input.cwd.clone();
         if !failure {
@@ -1181,15 +1206,18 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
                 .as_deref()
                 .map(|s| normalize::redact_tail(s, limits::OUTPUT_TAIL));
         }
+        if normalize::shows_sensitive_file(&command, dialect) {
+            payload.stdout_tail = None;
+            payload.stderr_tail = None;
+            payload.error = payload.error.as_deref().map(normalize::status_line);
+        }
         // Observed for failed calls as well: `git restore x && pytest` fails
         // as a whole whenever the suite still fails, and that is the usual
         // shape of discarding an attempt. The file hashes below are taken
         // after the call returned either way (D57).
-        let effects = shell::git_effects_in(&command, shell::Dialect::for_tool(&tool), &|p| {
-            ctx.resolve(p).is_file()
-        });
+        let effects = shell::git_effects_in(&command, dialect, &|p| ctx.resolve(p).is_file());
         if effects.any() {
-            git_effects = Some(effects);
+            payload.git = Some(git_observation(&effects));
             payload.cwd_real = ctx.cwd_real();
         }
     } else if tools::is_todo(&tool) && !failure {
@@ -1199,7 +1227,7 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
         };
         payload.todo = todo::read(&tool, &json(ctx.input.tool_input), &json(response));
     }
-    let committed = git_effects.as_ref().is_some_and(|e| e.commit);
+    let committed = payload.git.as_ref().is_some_and(|g| g.commit);
     normalize::enforce_budget(&mut payload, limits::PAYLOAD);
     if tools::is_shell(&tool) {
         // Which workspace files a test, build or lint run's output names is a
@@ -1221,13 +1249,8 @@ fn post_tool_use(ctx: &Ctx<'_>, failure: bool) -> Result<(), String> {
         ctx.spool(&ctx.new_event(payload));
         return Ok(());
     };
-    if let Some(effects) = git_effects {
-        let files = hash_session_files(&db.conn, &ctx.session_id, &ctx.root);
-        payload.git = Some(GitObservation {
-            restore: effects.restore,
-            commit: effects.commit,
-            files,
-        });
+    if let Some(git) = payload.git.as_mut() {
+        git.files = hash_session_files(&db.conn, &ctx.session_id, &ctx.root);
         normalize::enforce_budget(&mut payload, limits::PAYLOAD);
     }
     let ev = ctx.new_event(payload);
@@ -1307,14 +1330,15 @@ fn stop(ctx: &Ctx<'_>) -> Result<(), String> {
 fn turn_ended(ctx: &Ctx<'_>, db: &mut Db) {
     let line_on = ctx.on(Feature::EvidenceLine);
     let file_on = ctx.is_git && ctx.on(Feature::StateFile);
-    if !(line_on || file_on) || !ctx.catch_up(db, false) {
+    if !(line_on || file_on) || !ctx.catch_up(db, false).unwrap_or(false) {
         return;
     }
     let done = (|| -> rusqlite::Result<()> {
         let conn = &db.conn;
         let sid = ctx.session_id.as_str();
         let since = handoff::since_ms(conn, sid)?;
-        let seen = changes::since(&ctx.root, since, Some(ctx.at(LOOK_UNTIL_MS)));
+        let until = Some(ctx.at(LOOK_UNTIL_MS));
+        let seen = changes::look(conn, &ctx.project_id, &ctx.root, since, until)?;
         let tz = time::local_offset_secs(ctx.ts_ms);
         if line_on {
             if let Some(line) = evidence::turn_line(conn, sid, &ctx.root, &seen, ctx.ts_ms, tz)? {
@@ -1386,7 +1410,33 @@ fn run_reduce(home: &Path, ts_ms: i64, raw: &[u8], started: &Instant) -> Result<
         batch: reducer::BATCH,
         spool_dir: Some(home::spool_dir(home)),
     };
-    match reducer::reduce(&mut db.conn, &opts) {
+    let mut reduced = reducer::reduce(&mut db.conn, &opts);
+    if matches!(&reduced, Err(DbError::Sqlite(e)) if is_corrupt(e)) {
+        drop(db);
+        let path = home::db_path(home);
+        let moved = Db::replace_damaged(
+            &path,
+            Role::Reduce,
+            |db| matches!(reducer::reduce(&mut db.conn, &opts), Err(DbError::Sqlite(e)) if is_corrupt(&e)),
+        );
+        match moved {
+            Ok(Some(to)) => log::warn(
+                Some(home),
+                "reduce",
+                None,
+                format!("damaged database moved to {}", to.display()),
+            ),
+            Ok(None) => {}
+            Err(DbError::Busy) => return Ok(()), // in use: next time
+            Err(e) => return Err(format!("damaged database not replaced: {e}")),
+        }
+        let Ok(again) = Db::open(&path, Role::Reduce) else {
+            return Ok(());
+        };
+        db = again;
+        reduced = reducer::reduce(&mut db.conn, &opts);
+    }
+    match reduced {
         Ok(stats) => {
             log::debug(
                 Some(home),
@@ -1409,7 +1459,8 @@ fn run_reduce(home: &Path, ts_ms: i64, raw: &[u8], started: &Instant) -> Result<
                     let hashing = Some(ctx.at(REMEMBER_UNTIL_MS));
                     changes::remember(&db.conn, &ctx.project_id, &ctx.root, &all, hashing)?;
                     if file_on {
-                        let seen = all.later_than(since);
+                        let mut seen = all.later_than(since);
+                        seen.add_gone(&db.conn, &ctx.project_id, &ctx.root, until)?;
                         write_state_file(&ctx, &db.conn, &seen, time::local_offset_secs(ts_ms))?;
                     }
                     Ok(())

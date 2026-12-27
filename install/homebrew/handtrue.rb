@@ -9,7 +9,7 @@
 class Handtrue < Formula
   desc "Local-first session continuity for Claude Code"
   homepage "https://github.com/aryanghai12/HandTrue"
-  version "0.3.0"
+  version "0.3.1"
   license "MIT"
 
   on_macos do

@@ -120,6 +120,10 @@ This is a model, not a result. It assumes the fresh session does the same work e
 
 ## What the product does
 
+Sections 1 to 3 and 5 are built, apart from strict mode and the weak-check notes
+other than skipped and fewer tests. Sections 4 and 6 are not built.
+[Pickup](PICKUP.md) describes what is there today.
+
 ### 1. Pickup: continue any session, when you want
 
 Nothing moves between sessions unless you ask. In a new session, type `/pickup`:
@@ -270,7 +274,7 @@ One screen lists every change, and you confirm once. One command removes everyth
 
 ## Fix first: problems in HandTrue today
 
-An evidence product can't ship on top of these. All four were found on the author's machine. **All four are now fixed on `main`, not yet released.**
+An evidence product can't ship on top of these. All four were found on the author's machine. **All four are fixed since 0.2.0.**
 
 | Problem | Evidence | Fix |
 |---|---|---|

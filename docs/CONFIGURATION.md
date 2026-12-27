@@ -30,8 +30,8 @@ and files `0600`.
 | `state-files/` | which repositories hold a state file, for `disable` | no |
 | `disabled` | if this file exists, every hook exits immediately | yours: the kill switch |
 | `bin/`, `cache/` | installer binary; npm launcher download cache; `cache/held/`, which returns to a session were held | by uninstalling |
-| `handtrue.db.corrupt-*` | a database HandTrue could not open, moved aside before starting fresh | after you have looked |
-| `handtrue.db.rotate-lock` | an empty file locked while one process moves a corrupt database aside | yes, while no hook is running |
+| `handtrue.db.corrupt-*` | a damaged database, moved aside before starting a new one | after you have looked |
+| `handtrue.db.rotate-lock` | an empty file, locked by whoever has the database open, so that a damaged one is moved aside only when nobody is writing to it | yes, while no hook is running |
 
 Outside `$HANDTRUE_HOME` HandTrue edits your user-level Claude Code settings file
 ([Hook registration](#hook-registration)), installs `skills/pickup/SKILL.md`
@@ -120,8 +120,7 @@ time, and `doctor` warns). After upgrading Claude
 Code across one of those versions, run `handtrue enable` again.
 
 The hook payloads HandTrue depends on are replayed in the test suite from
-fixtures recorded with Claude Code 2.1.272
-(`tests/fixtures/claude-code/2.1.272/`). The live benchmark ran on 2.1.358.
+fixtures of Claude Code 2.1.268 and 2.1.272 (`tests/fixtures/claude-code/`). The live benchmark ran on 2.1.358.
 
 ## Failure behaviour
 

@@ -3,13 +3,8 @@
 use std::path::{Path, PathBuf};
 
 fn main() {
-    let sha = std::process::Command::new("git")
-        .args(["rev-parse", "--short=9", "HEAD"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
+    let sha = head_sha()
+        .or_else(packaged_sha)
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=HANDTRUE_GIT_SHA={sha}");
     println!(
@@ -20,6 +15,33 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     println!("cargo:rerun-if-changed=build.rs");
+}
+
+/// `HEAD` of this repository. Asked only when the repository is ours: git
+/// searches upwards, so a crate built from `~/.cargo/registry` answered with
+/// the commit of whatever repository the home directory is in.
+fn head_sha() -> Option<String> {
+    git_dir(Path::new("../../.git"))?;
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--short=9", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!sha.is_empty()).then_some(sha)
+}
+
+/// The commit `cargo package` recorded in a published crate.
+fn packaged_sha() -> Option<String> {
+    let text = std::fs::read_to_string(".cargo_vcs_info.json").ok()?;
+    let rest = text.split("\"sha1\"").nth(1)?;
+    let sha: String = rest
+        .chars()
+        .skip_while(|c| !c.is_ascii_hexdigit())
+        .take_while(char::is_ascii_hexdigit)
+        .take(9)
+        .collect();
+    (sha.len() == 9).then_some(sha)
 }
 
 /// Everything whose change means `git rev-parse HEAD` would answer differently.

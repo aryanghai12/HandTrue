@@ -115,7 +115,6 @@ Seen to fail in CI, and not reproduced since. Keep the full log if one appears:
 |---|---|
 | `hook_processes_meeting_a_corrupt_database_lose_nothing` | Windows: `BrokenPipe` writing a child's input |
 | `a_hanging_shim_neither_holds_handtrues_output_nor_outlives_it` | Windows: a grandchild outlived the command |
-| `concurrent_opens_of_a_corrupt_database_rotate_it_once_and_lose_nothing` | macOS, 2026-12-27: in 1 of 20 rounds, 1 of 6 events reported as stored was missing. Eight threads in one process; hooks are separate processes. Not explained yet. 1,200 rounds on Linux: none |
 
 ## Release build and version metadata
 
@@ -125,8 +124,8 @@ cargo build --release -p handtrue
 # handtrue 0.3.0 (<9-character commit>, <target triple>)
 ```
 
-`crates/handtrue/build.rs` embeds `git rev-parse --short=9 HEAD` and the
-target triple, and re-runs whenever `HEAD` or the branch ref moves. It does
+`crates/handtrue/build.rs` embeds `git rev-parse --short=9 HEAD` (in a crate from
+crates.io, the commit it was packaged at) and the target triple, and re-runs whenever `HEAD` or the branch ref moves. It does
 not mark a dirty tree: a binary built with uncommitted changes reports the
 commit it was built on top of. Build release artifacts from a clean
 checkout of the release commit.

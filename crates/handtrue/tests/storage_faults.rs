@@ -800,3 +800,160 @@ fn killed_and_finished_hooks_together_leave_an_intact_deduplicated_ledger() {
 }
 
 // ============================== confirmation evidence that went to the spool
+
+/// Overwrites the first page of the events table, as a bad sector or a cut
+/// copy would. The file still opens: page 1, with the schema, is untouched.
+fn damage_events_table(env: &Env) {
+    let db = env.open_db();
+    db.conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    let page: u64 = db
+        .conn
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'events'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap() as u64;
+    drop(db);
+    use std::io::{Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(env.db_path())
+        .unwrap();
+    f.seek(SeekFrom::Start((page - 1) * 4096)).unwrap();
+    f.write_all(&[0x42; 4096]).unwrap();
+}
+
+fn read_event(env: &Env, id: &str) -> Value {
+    let mut payload = env.base_payload("PostToolUse");
+    payload["tool_name"] = json!("Read");
+    payload["tool_use_id"] = json!(id);
+    payload["tool_input"] = json!({ "file_path": env.project.join("src/a.rs") });
+    payload
+}
+
+fn moved_aside(env: &Env) -> usize {
+    std::fs::read_dir(&env.home)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.contains(".corrupt-") && !name.ends_with("-wal") && !name.ends_with("-shm")
+        })
+        .count()
+}
+
+/// D177: a database damaged past its first page opened every time and failed
+/// at every use, so events went to the spool for good, and nothing ever
+/// replaced it. The next reduction moves it aside and stores them.
+#[test]
+fn a_database_damaged_past_its_first_page_is_replaced_and_no_new_event_is_lost() {
+    let env = Env::new();
+    env.write_file("src/a.rs", "x\n");
+    env.hook("post-tool-use", &read_event(&env, "before"));
+    env.reduce();
+    damage_events_table(&env);
+    for id in ["t1", "t2", "t3"] {
+        env.hook("post-tool-use", &read_event(&env, id))
+            .assert_contract();
+    }
+    env.reduce().assert_contract();
+    assert_eq!(moved_aside(&env), 1);
+    assert_eq!(spool::backlog(&env.spool_dir()), 0);
+    let db = env.open_db();
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM events"), 3);
+    assert_eq!(db::damage(&db.conn), None);
+    drop(db);
+    // It works again, and a sound database is left where it is.
+    env.hook("post-tool-use", &read_event(&env, "t4"));
+    env.reduce();
+    assert_eq!(moved_aside(&env), 1);
+    assert_eq!(count(&env.open_db(), "SELECT COUNT(*) FROM events"), 4);
+}
+
+/// The same, met by the commands: none calls it healthy or empty, and
+/// `handtrue pickup` replaces it and says so on stderr.
+#[test]
+fn the_commands_say_a_database_is_damaged() {
+    let env = Env::new();
+    env.write_file("src/a.rs", "x\n");
+    env.hook("post-tool-use", &read_event(&env, "before"));
+    env.reduce();
+    damage_events_table(&env);
+    env.hook("post-tool-use", &read_event(&env, "after"));
+
+    let run = |args: &[&str]| env.cmd().args(args).output().unwrap();
+    let status: Value = serde_json::from_slice(&run(&["status", "--json"]).stdout).unwrap();
+    assert_eq!(status["healthy"], false);
+    assert!(status["database_error"].is_string(), "{status}");
+    let doctor = run(&["doctor"]);
+    assert_eq!(doctor.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&doctor.stdout).into_owned();
+    assert!(said.contains("database is damaged"), "{said}");
+
+    let pickup = run(&["pickup", "--list"]);
+    let err = String::from_utf8_lossy(&pickup.stderr).into_owned();
+    assert!(err.contains("The database was damaged"), "{err}");
+    assert_eq!(moved_aside(&env), 1);
+    assert_eq!(count(&env.open_db(), "SELECT COUNT(*) FROM events"), 1);
+}
+
+/// One damaged so that it does not open is replaced by the first command that
+/// needs it, `status` and `doctor` included, and that command says so.
+#[test]
+fn a_command_that_replaces_a_database_says_so() {
+    for args in [vec!["status"], vec!["doctor"], vec!["pickup", "--list"]] {
+        let env = Env::new();
+        std::fs::write(env.db_path(), [0x42; 8192]).unwrap();
+        let out = env.cmd().args(&args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(err.contains("The database was damaged"), "{args:?}: {err}");
+        assert_eq!(moved_aside(&env), 1);
+        let again = env.cmd().args(&args).output().unwrap();
+        assert!(again.stderr.is_empty(), "{args:?}");
+    }
+}
+
+/// `handtrue pickup` on a database it may not use says that, not that there
+/// is none.
+#[test]
+fn pickup_says_why_a_database_cannot_be_used() {
+    let env = Env::new();
+    env.open_db()
+        .conn
+        .execute_batch("PRAGMA user_version = 99")
+        .unwrap();
+    let out = env.cmd().args(["pickup", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let said = said["error"].as_str().unwrap();
+    assert!(said.contains("newer than this binary"), "{said}");
+}
+
+/// Hooks and reductions meeting one damaged database at once: it is replaced
+/// once, and every event sent after the damage is stored.
+#[test]
+fn processes_meeting_a_damaged_database_replace_it_once() {
+    for round in 0..4 {
+        let env = Env::new();
+        env.write_file("src/a.rs", "x\n");
+        env.hook("post-tool-use", &read_event(&env, "before"));
+        env.reduce();
+        damage_events_table(&env);
+        std::thread::scope(|s| {
+            for p in 0..6 {
+                let env = &env;
+                s.spawn(move || {
+                    env.hook("post-tool-use", &read_event(env, &format!("p{p}")))
+                        .assert_contract();
+                    env.reduce().assert_contract();
+                });
+            }
+        });
+        env.reduce();
+        assert_eq!(moved_aside(&env), 1, "round {round}");
+        env.assert_event_count(6);
+    }
+}

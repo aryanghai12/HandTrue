@@ -71,6 +71,7 @@ pub fn is_slash_command(normalized: &str) -> bool {
     let next = words.find(|w| !w.is_empty()).map(|w| {
         w.trim_end_matches([',', '.', ';', ':', '!', '?'])
             .to_ascii_lowercase()
+            .replace('\u{2019}', "'")
     });
     !next.is_some_and(|w| PREDICATES.contains(&w.as_str()))
 }

@@ -44,8 +44,8 @@ or `NO_COLOR` is set. `--json` output is pretty-printed JSON on stdout in
 ASCII (other characters as `\u` escapes, so a shell that decodes output
 with its console code page reads the same values), and stdout carries
 nothing else: a failure is `{"error": "<message>"}` with exit **1**, and a
-warning that does not stop the command (`Could not catch up the reducer: …`)
-goes to stderr. A usage error (an unknown flag) exits **2** with clap's
+warning that does not stop the command (`Could not catch up the reducer: …`,
+`The database was damaged. …`) goes to stderr. A usage error (an unknown flag) exits **2** with clap's
 message on stderr. A reader that closes stdout early (`handtrue doctor | head -1`)
 ends the output quietly; the command keeps its own exit status.
 
@@ -106,7 +106,9 @@ Options:
 |---|---|---|
 | one earlier session, or `WHICH` names one | its handoff, a `<HANDTRUE_PICKUP>` block of at most 2,500 estimated tokens | 0 |
 | several, and no `WHICH` | the numbered list | 0 |
+| `WHICH` is neither a number nor like a session id | taken as words for the agent, as after `/pickup`; the output is as without `WHICH` | 0 |
 | nothing recorded here | `No earlier work is recorded for <root>.` | 0 |
+| the database was damaged | `! The database was damaged. It was moved to …, and a new one was started.`, then as above | 0 |
 | `WHICH` names no session, more than one, or one of another project | `✗ Nothing was picked up: <reason>.` | 1 |
 | no database | `! No HandTrue database yet at …` | 1 |
 
@@ -153,7 +155,7 @@ It also installs the `/pickup` skill (never over one that is not HandTrue's),
 adds the empty `attribution` setting when yours says nothing about it, and
 writes `options.json`, which turns the parts on `handtrue set` lists on.
 
-Writes HandTrue's 13 hook handlers into the user-level Claude Code settings
+Writes HandTrue's 11 hook handlers into the user-level Claude Code settings
 file (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`; a
 symlinked file is followed). It detects the Claude Code version first and
 skips hooks that version does not support. It backs the file up to
@@ -259,7 +261,7 @@ $ handtrue status
 under the earlier name), `expected_handlers`, `binary`,
 `binary_exists`, `claude_code`, `db_path`, `db_bytes`, `sessions`, `events`,
 `last_event_age`, `features`, `database_error` (`null`, or why the database
-will not open), `workspace_root`, `healthy`.
+will not open or that it is damaged), `workspace_root`, `healthy`.
 
 **Exit:** 0 when healthy (hooks registered, the recorded binary exists, the
 database opens at this schema), 1 otherwise.
@@ -285,7 +287,7 @@ Runs every check and prints one line each:
 | hook registrations | no HandTrue hooks registered | some expected registrations missing; hooks of Velra registered |
 | `disableAllHooks` | — | it is `true` |
 | Claude Code features | — | the version does not send `prompt_id` (a prompt is then told apart by its time) |
-| database | it will not open | journal mode is not WAL; more than 5,000 unreduced events; no hook event ever recorded |
+| database | it will not open, or is damaged | journal mode is not WAL; more than 5,000 unreduced events; no hook event ever recorded |
 | spool | — | more than 1,000 spooled events waiting |
 | corrupt databases | — | rotated `*.corrupt-*` files exist in `$HANDTRUE_HOME` |
 | filesystem | — | `$HANDTRUE_HOME` looks like a network file system |

@@ -15,7 +15,7 @@
 //! recognises the summary line each common runner prints for a failed test and
 //! nothing else.
 
-use crate::commands::classify;
+use crate::commands::{classify, package_script, runs_script, without_redirections};
 use crate::model::CommandKind;
 use crate::paths::to_slash;
 use crate::shell::{command_words, exe_basename};
@@ -186,32 +186,392 @@ pub fn failing_tests<S: AsRef<str>>(lines: &[S]) -> Vec<FailingTest> {
     out
 }
 
-/// Flags that narrow a run to part of the suite. A passing run that carries one
-/// is only taken to cover a test whose identifier contains the flag's value.
-const SELECTION_FLAGS: &[&str] = &[
-    "-k",
-    "-m",
-    "-t",
-    "--testNamePattern",
-    "--testPathPattern",
-    "-run",
-    "--run",
-    "--filter",
-    "--grep",
-    "-g",
-    "--tests",
-    "-R",
-    "--lf",
-    "--last-failed",
-    "--sw",
-    "--stepwise",
-    "--deselect",
-];
+/// What a flag does to the set of tests a run executes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// Nothing: how the run prints, how fast it goes, when it gives up.
+    Neutral,
+    /// Keeps the tests whose name holds the value (`-k retry`).
+    Selects,
+    /// Leaves tests out in a way their names do not show (`--lib`,
+    /// `--ignore=tests/a.py`).
+    Narrows,
+    /// Adds tests a run without it leaves out (`--workspace`).
+    Widens,
+}
 
-/// Runners whose positional arguments are build targets, not test selections.
-const TARGET_RUNNERS: &[&str] = &[
-    "make", "mvn", "mvnw", "gradle", "gradlew", "tox", "nox", "ctest",
-];
+/// Runners that share a set of flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Pytest,
+    Cargo,
+    Go,
+    Js,
+    /// Runners whose positional arguments are targets, not test selections.
+    Target,
+    Other,
+}
+
+fn family(runner: &str) -> Family {
+    match runner.split(' ').next().unwrap_or("") {
+        "pytest" => Family::Pytest,
+        "cargo" => Family::Cargo,
+        "go" => Family::Go,
+        "npm" | "pnpm" | "yarn" | "bun" | "deno" | "jest" | "vitest" | "mocha" | "node"
+        | "playwright" | "cypress" => Family::Js,
+        "make" | "just" | "mvn" | "mvnw" | "gradle" | "gradlew" | "tox" | "nox" | "ctest"
+        | "bazel" | "bazelisk" => Family::Target,
+        _ => Family::Other,
+    }
+}
+
+/// What `flag` does, and whether the next word is its value. `None` for a
+/// flag this table does not know, which is then never taken to be harmless.
+fn flag_role(family: Family, runner: &str, flag: &str) -> Option<(Role, bool)> {
+    use Role::*;
+    let listed = |role, value, flags: &[&str]| flags.contains(&flag).then_some((role, value));
+    let own = match family {
+        Family::Pytest => {
+            // `-x`, `-xvs`, `-rA`, `-n4`.
+            let short = |set: &str| {
+                flag.strip_prefix('-')
+                    .is_some_and(|f| !f.is_empty() && f.chars().all(|c| set.contains(c)))
+            };
+            if short("qvxsl")
+                || (flag.starts_with("-r") && flag.len() <= 5)
+                || (flag.starts_with("-n") && flag.len() > 2)
+                || flag.starts_with("--cov")
+            {
+                return Some((Neutral, flag == "--cov-report"));
+            }
+            listed(
+                Neutral,
+                false,
+                &[
+                    "--exitfirst",
+                    "--no-header",
+                    "--no-summary",
+                    "--no-cov",
+                    "--showlocals",
+                    "--disable-warnings",
+                    "--disable-pytest-warnings",
+                    "--strict",
+                    "--strict-markers",
+                    "--strict-config",
+                    "--ff",
+                    "--failed-first",
+                    "--nf",
+                    "--new-first",
+                    "--cache-clear",
+                    "--full-trace",
+                    "--forked",
+                ],
+            )
+            .or_else(|| {
+                listed(
+                    Neutral,
+                    true,
+                    &[
+                        "-n",
+                        "-p",
+                        "-r",
+                        "-W",
+                        "--numprocesses",
+                        "--maxfail",
+                        "--tb",
+                        "--durations",
+                        "--durations-min",
+                        "--timeout",
+                        "--junitxml",
+                        "--junit-xml",
+                        "--dist",
+                        "--capture",
+                        "--show-capture",
+                        "--log-level",
+                        "--log-cli-level",
+                        "--basetemp",
+                        "--verbosity",
+                    ],
+                )
+            })
+            .or_else(|| listed(Selects, true, &["-k"]))
+            .or_else(|| {
+                listed(
+                    Narrows,
+                    false,
+                    &["--lf", "--last-failed", "--sw", "--stepwise"],
+                )
+            })
+            .or_else(|| {
+                listed(
+                    Narrows,
+                    true,
+                    &["-m", "--deselect", "--ignore", "--ignore-glob"],
+                )
+            })
+            .or_else(|| listed(Widens, false, &["--doctest-modules"]))
+        }
+        Family::Cargo => {
+            if flag.starts_with("-j") {
+                return Some((Neutral, flag == "-j"));
+            }
+            listed(
+                Neutral,
+                false,
+                &[
+                    "--release",
+                    "-r",
+                    "--locked",
+                    "--offline",
+                    "--frozen",
+                    "--no-fail-fast",
+                    "--nocapture",
+                    "--no-capture",
+                    "--show-output",
+                    "--keep-going",
+                ],
+            )
+            .or_else(|| {
+                listed(
+                    Neutral,
+                    true,
+                    &[
+                        "--jobs",
+                        "--test-threads",
+                        "--target-dir",
+                        "--message-format",
+                        "--format",
+                        "--profile",
+                        "--cargo-profile",
+                    ],
+                )
+            })
+            .or_else(|| {
+                listed(
+                    Widens,
+                    false,
+                    &[
+                        "--workspace",
+                        "--all",
+                        "--all-features",
+                        "--include-ignored",
+                    ],
+                )
+            })
+            .or_else(|| listed(Widens, true, &["--features", "-F"]))
+            .or_else(|| {
+                listed(
+                    Narrows,
+                    false,
+                    &[
+                        "--lib",
+                        "--bins",
+                        "--examples",
+                        "--tests",
+                        "--benches",
+                        "--doc",
+                        // Every target, and so no doctests.
+                        "--all-targets",
+                        "--ignored",
+                        "--exact",
+                    ],
+                )
+            })
+            .or_else(|| {
+                listed(
+                    Narrows,
+                    true,
+                    &[
+                        "--bin",
+                        "--test",
+                        "--example",
+                        "--bench",
+                        "-p",
+                        "--package",
+                        "--exclude",
+                        "--skip",
+                        "-E",
+                        "--filter-expr",
+                    ],
+                )
+            })
+        }
+        Family::Go => listed(
+            Neutral,
+            false,
+            &[
+                "-race",
+                "-cover",
+                "-failfast",
+                "-json",
+                "-a",
+                "-x",
+                "-trimpath",
+            ],
+        )
+        .or_else(|| {
+            listed(
+                Neutral,
+                true,
+                &[
+                    "-count",
+                    "-timeout",
+                    "-parallel",
+                    "-p",
+                    "-cpu",
+                    "-vet",
+                    "-covermode",
+                    "-coverprofile",
+                    "-coverpkg",
+                    "-shuffle",
+                ],
+            )
+        })
+        .or_else(|| listed(Selects, true, &["-run", "--run"]))
+        .or_else(|| listed(Narrows, false, &["-short"]))
+        .or_else(|| listed(Narrows, true, &["-skip"]))
+        .or_else(|| listed(Widens, true, &["-tags"])),
+        Family::Js => {
+            let mocha = runner == "mocha";
+            listed(
+                Neutral,
+                false,
+                &[
+                    "--ci",
+                    "--coverage",
+                    "--no-coverage",
+                    "--runInBand",
+                    "--bail",
+                    "-b",
+                    "--forceExit",
+                    "--detectOpenHandles",
+                    "--no-cache",
+                    "--passWithNoTests",
+                    "--watch",
+                    "--watchAll",
+                    "--no-watch",
+                    "--if-present",
+                    "--exit",
+                    "--headless",
+                    "--test",
+                    "-s",
+                ],
+            )
+            .or_else(|| (flag == "-i" && !mocha).then_some((Neutral, false)))
+            .or_else(|| (flag == "--run" && runner != "bun test").then_some((Neutral, false)))
+            .or_else(|| {
+                listed(
+                    Neutral,
+                    true,
+                    &[
+                        "--maxWorkers",
+                        "--testTimeout",
+                        "--workers",
+                        "--timeout",
+                        "--retries",
+                        "--test-reporter",
+                        "--test-concurrency",
+                    ],
+                )
+            })
+            .or_else(|| {
+                listed(
+                    Selects,
+                    true,
+                    &[
+                        "-t",
+                        "--testNamePattern",
+                        "--grep",
+                        "-g",
+                        "--test-name-pattern",
+                    ],
+                )
+            })
+            .or_else(|| {
+                listed(
+                    Narrows,
+                    true,
+                    &[
+                        "--testPathPattern",
+                        "--testPathPatterns",
+                        "--testPathIgnorePatterns",
+                        "--exclude",
+                        "--shard",
+                        "--project",
+                        "--selectProjects",
+                        "--changedSince",
+                    ],
+                )
+            })
+            .or_else(|| {
+                listed(
+                    Narrows,
+                    false,
+                    &[
+                        "--onlyChanged",
+                        "-o",
+                        "--changed",
+                        "--onlyFailures",
+                        "--last-failed",
+                        "--findRelatedTests",
+                    ],
+                )
+            })
+        }
+        Family::Target => {
+            if flag.starts_with("-j") || (flag.starts_with("-T") && runner.starts_with("mvn")) {
+                return Some((Neutral, flag.len() == 2));
+            }
+            if flag.starts_with("-Dtest") {
+                return Some((Selects, false));
+            }
+            listed(
+                Neutral,
+                false,
+                &[
+                    "--keep-going",
+                    "--no-print-directory",
+                    "-B",
+                    "-ntp",
+                    "--batch-mode",
+                    "--info",
+                    "--stacktrace",
+                    "--no-daemon",
+                    "--parallel",
+                    "--continue",
+                    "--rerun-tasks",
+                    "--console",
+                    "--output-on-failure",
+                    "-s",
+                ],
+            )
+            .or_else(|| (flag == "-k" && runner == "make").then_some((Neutral, false)))
+            .or_else(|| listed(Selects, true, &["--tests", "-R"]))
+            .or_else(|| listed(Narrows, true, &["-E", "-L", "-LE", "-pl", "-x", "-e"]))
+        }
+        Family::Other => listed(
+            Neutral,
+            false,
+            &[
+                "--no-build",
+                "--no-restore",
+                "--nologo",
+                "--trace",
+                "--failfast",
+            ],
+        )
+        .or_else(|| listed(Selects, true, &["--filter", "-k", "-e"]))
+        .or_else(|| listed(Narrows, true, &["--exclude-group", "--exclude", "--tag"])),
+    };
+    own.or_else(|| {
+        (matches!(
+            flag,
+            "-q" | "--quiet" | "-v" | "-vv" | "-vvv" | "--verbose" | "--silent" | "--no-color"
+        ) || flag.starts_with("--color")
+            || flag.starts_with("--reporter"))
+        .then_some((Neutral, false))
+    })
+}
 
 /// How a test command line reads: which runner, and what it selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,8 +580,14 @@ pub struct TestRun {
     pub runner: String,
     /// Positional arguments after the runner (paths, name filters, packages).
     pub positionals: Vec<String>,
-    /// `(flag, value)` for every selection flag present.
+    /// `(flag, value)` for every flag that selects tests by name.
     pub selections: Vec<(String, Option<String>)>,
+    /// Flags that leave tests out, with their values.
+    narrows: Vec<String>,
+    /// Flags that add tests, with their values.
+    widens: Vec<String>,
+    /// Flags and targets nothing here knows.
+    unknown: Vec<String>,
 }
 
 /// Reads a test command line. `None` when it is not a test command.
@@ -230,7 +596,7 @@ pub fn test_run(command: &str) -> Option<TestRun> {
     if classified.kind != CommandKind::Test {
         return None;
     }
-    let mut words = command_words(&classified.subcommand);
+    let mut words = without_redirections(command_words(&classified.subcommand));
     let mut w0 = exe_basename(words.first()?);
     // `cargo +nightly test`, `python3.12 -m pytest`: the same runners.
     if w0 == "cargo" && words.get(1).is_some_and(|w| w.starts_with('+')) {
@@ -244,54 +610,80 @@ pub fn test_run(command: &str) -> Option<TestRun> {
         "python" | "python3" | "py" if arg(1) == "-m" => (arg(2).to_string(), 3),
         "python" | "python3" | "py" => ("manage.py test".to_string(), 3),
         "py.test" => ("pytest".to_string(), 1),
-        "npm" | "pnpm" | "yarn" | "bun" if arg(1) == "run" => (format!("{w0} run {}", arg(2)), 3),
-        "npm" | "pnpm" | "yarn" | "bun" | "deno" | "dotnet" | "swift" | "mix" | "rails" | "go" => {
-            (format!("{w0} {}", arg(1)), 2)
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            let (at, script) = package_script(&words)?;
+            let script = script.to_string();
+            // `bun test` is Bun's own runner; `bun run test` is a script.
+            let own = w0 == "bun" && !runs_script(&words[1..at]);
+            let runner = match script.as_str() {
+                "test" | "t" if w0 != "bun" || own => format!("{w0} test"),
+                s => format!("{w0} run {s}"),
+            };
+            // `npm --prefix web test`: the flags before the script count.
+            words.remove(at);
+            words.retain(|w| w != "run" && w != "run-script");
+            (runner, 1)
         }
+        "deno" | "dotnet" | "swift" | "mix" | "rails" | "go" | "playwright" | "cypress"
+        | "flutter" | "dart" | "bazel" | "bazelisk" => (format!("{w0} {}", arg(1)), 2),
         "cargo" if arg(1) == "nextest" => ("cargo nextest".to_string(), 3),
         "cargo" => (format!("cargo {}", arg(1)), 2),
+        "vitest" if matches!(arg(1), "run" | "watch") => (w0.clone(), 2),
         _ => (w0.clone(), 1),
     };
-    let mut positionals = Vec::new();
-    let mut selections = Vec::new();
+    let family = family(&runner);
+    let mut run = TestRun {
+        runner,
+        positionals: Vec::new(),
+        selections: Vec::new(),
+        narrows: Vec::new(),
+        widens: Vec::new(),
+        unknown: Vec::new(),
+    };
     let mut i = start;
     while i < words.len() {
         let w = words[i].as_str();
         i += 1;
-        // Redirections and separators the tokenizer leaves as words.
-        if w.contains('>') || w.contains('<') || w == "--" {
+        if w == "--" || w == "&" {
             continue;
         }
-        if w.starts_with('-') {
-            let (flag, inline) = match w.split_once('=') {
-                Some((f, v)) => (f, Some(v.to_string())),
-                None => (w, None),
-            };
-            let is_selection = SELECTION_FLAGS.contains(&flag) || flag.starts_with("-Dtest");
-            if is_selection {
-                let takes_value = !matches!(flag, "--lf" | "--last-failed" | "--sw" | "--stepwise");
-                let value = match inline {
-                    Some(v) => Some(v),
-                    None if takes_value && i < words.len() => {
-                        i += 1;
-                        Some(words[i - 1].clone())
-                    }
-                    None => None,
-                };
-                selections.push((flag.to_string(), value));
+        if !w.starts_with('-') {
+            if family != Family::Target {
+                run.positionals.push(w.to_string());
+            } else if !matches!(w, "test" | "clean") {
+                run.unknown.push(w.to_string());
             }
             continue;
         }
-        if TARGET_RUNNERS.contains(&w0.as_str()) {
+        let (flag, inline) = match w.split_once('=') {
+            Some((f, v)) => (f, Some(v.to_string())),
+            None => (w, None),
+        };
+        let Some((role, takes_value)) = flag_role(family, &run.runner, flag) else {
+            run.unknown.push(w.to_string());
             continue;
+        };
+        let value = match inline {
+            Some(v) => Some(v),
+            None if takes_value && i < words.len() => {
+                i += 1;
+                Some(words[i - 1].clone())
+            }
+            None => None,
+        };
+        let written = || match &value {
+            Some(v) => format!("{flag}={v}"),
+            None => flag.to_string(),
+        };
+        match role {
+            Role::Neutral => {}
+            Role::Selects => run.selections.push((flag.to_string(), value)),
+            Role::Narrows => run.narrows.push(written()),
+            Role::Widens => run.widens.push(written()),
         }
-        positionals.push(w.to_string());
     }
-    Some(TestRun {
-        runner,
-        positionals,
-        selections,
-    })
+    run.unknown.sort();
+    Some(run)
 }
 
 fn norm_selector(p: &str) -> String {
@@ -300,48 +692,76 @@ fn norm_selector(p: &str) -> String {
     p.trim_end_matches('/').to_string()
 }
 
-/// Whether a *passing* run observed test `id`, first reported failing by a run
-/// of `runner`.
+/// Whether a *passing* run ran what `failed` ran in the same directory: test
+/// `id`, which `failed` reported, or, without one, everything.
 ///
-/// The rule is literal and errs towards "not covered": the run must use the
-/// same runner, and then either select nothing at all (the whole suite passed),
-/// or name the test itself, its file, or a directory above it, or — for runners
-/// whose positionals are name filters — a substring of it. A selection flag
-/// counts only when its value appears in the identifier. When coverage cannot
-/// be read off the command line the test simply keeps its last observed state,
-/// which is shown with the time it was observed.
-pub fn run_covers(run: &TestRun, runner: &str, id: &str) -> bool {
-    if run.runner != runner {
+/// The rule is literal and errs towards "not covered". The run must use the
+/// same runner, and it may not leave out more than the failing one did: a flag
+/// that narrows a run has to be on both, one that widens it may not be missing,
+/// and one nothing here knows has to be on both. It must then select nothing
+/// (the whole suite passed), or everything the failing run selected, or the
+/// test itself: its name, its file, a directory above it, or a filter its name
+/// holds. When coverage cannot be read off the command line the test keeps its
+/// last observed state, which is shown with the time it was observed.
+pub fn run_covers(pass: &TestRun, failed: &TestRun, id: Option<&str>) -> bool {
+    let within = |a: &[String], b: &[String]| a.iter().all(|x| b.contains(x));
+    if pass.runner != failed.runner
+        || pass.unknown != failed.unknown
+        || !within(&pass.narrows, &failed.narrows)
+        || !within(&failed.widens, &pass.widens)
+    {
         return false;
     }
-    for (_, value) in &run.selections {
-        match value {
-            Some(v) if !v.is_empty() && id.contains(v.trim_matches(['"', '\''])) => {}
+    // A package named with `-p` may lie outside what a plain run covers.
+    let one_package = |f: &String| f.starts_with("-p=") || f.starts_with("--package=");
+    if failed.runner.starts_with("cargo")
+        && failed
+            .narrows
+            .iter()
+            .any(|f| one_package(f) && !pass.narrows.contains(f))
+        && !pass
+            .widens
+            .iter()
+            .any(|f| f == "--workspace" || f == "--all")
+    {
+        return false;
+    }
+    let mut named = false;
+    for s in &pass.selections {
+        if failed.selections.contains(s) {
+            continue;
+        }
+        match (s.1.as_deref().map(|v| v.trim_matches(['"', '\''])), id) {
+            (Some(v), Some(id)) if !v.is_empty() && id.contains(v) => named = true,
             _ => return false,
         }
     }
-    if run.positionals.is_empty() {
+    let go = pass.runner.starts_with("go ");
+    let selected = |run: &TestRun| -> Vec<String> {
+        let mut p: Vec<String> = run.positionals.iter().map(|p| norm_selector(p)).collect();
+        // `go test` alone is the package in this directory.
+        if go && p.is_empty() {
+            p.push(".".to_string());
+        }
+        p
+    };
+    let (ran, wanted) = (selected(pass), selected(failed));
+    let everything = |p: &String| p == "..." || (!go && (p.is_empty() || p == "."));
+    if ran.is_empty() || ran.iter().any(everything) || (!wanted.is_empty() && within(&wanted, &ran))
+    {
         return true;
     }
-    // `go test` positionals are packages, and a Go test name does not say which
-    // package it lives in. Only "every package" or an explicit `-run` that
-    // already matched above can be read as covering it.
-    if runner.starts_with("go ") {
-        return !run.selections.is_empty()
-            || run.positionals.iter().any(|p| {
-                let p = norm_selector(p);
-                p == "..." || p == "." || p.is_empty()
-            });
+    let Some(id) = id else { return false };
+    // A Go test's name does not say which package it lives in: only a `-run`
+    // that names it can be read as covering it in another.
+    if go {
+        return named;
     }
     let file = id.split("::").next().unwrap_or(id);
-    let name_filters = runner.starts_with("cargo");
-    run.positionals.iter().any(|p| {
-        let p = norm_selector(p);
-        if p.is_empty() || p == "." || p == "..." {
-            return true;
-        }
+    let name_filters = pass.runner.starts_with("cargo");
+    ran.iter().any(|p| {
         if name_filters {
-            return id.contains(&p);
+            return id.contains(p.as_str());
         }
         id == p
             || file == p
@@ -453,8 +873,14 @@ mod tests {
         );
     }
 
-    fn covers(command: &str, runner: &str, id: &str) -> bool {
-        run_covers(&test_run(command).expect("a test command"), runner, id)
+    /// Whether `pass` covers test `id`, which a whole run of `runner` reported.
+    fn covers(pass: &str, runner: &str, id: &str) -> bool {
+        clears(pass, runner, Some(id))
+    }
+
+    fn clears(pass: &str, failed: &str, id: Option<&str>) -> bool {
+        let run = |c| test_run(c).expect("a test command");
+        run_covers(&run(pass), &run(failed), id)
     }
 
     #[test]
@@ -537,7 +963,81 @@ mod tests {
 
     #[test]
     fn target_runners_ignore_their_targets() {
-        assert!(covers("make test", "make", "anything"));
-        assert!(covers("mvn -q test", "mvn", "anything"));
+        assert!(covers("make test", "make test", "anything"));
+        assert!(covers("mvn -q test", "mvn test", "anything"));
+    }
+
+    #[test]
+    fn a_narrower_pass_clears_nothing_it_did_not_run() {
+        let id = Some("tests/a.py::t");
+        for (pass, failed) in [
+            ("pytest --ignore=tests/a.py", "pytest"),
+            ("pytest --ignore tests/a.py", "pytest"),
+            ("pytest --deselect tests/a.py::t", "pytest"),
+            ("pytest -m fast", "pytest"),
+            ("pytest --runslow", "pytest"),
+            ("pytest", "pytest --runslow"),
+        ] {
+            assert!(!clears(pass, failed, id), "{pass} / {failed}");
+            assert!(!clears(pass, failed, None), "{pass} / {failed}");
+        }
+        for (pass, failed) in [
+            ("cargo test --lib", "cargo test"),
+            ("cargo test --test=api", "cargo test"),
+            ("cargo test -p core", "cargo test"),
+            ("cargo test --package=core", "cargo test"),
+            ("cargo test -- --skip keeps", "cargo test"),
+            ("cargo test", "cargo test --workspace"),
+            ("cargo test", "cargo test --all-features"),
+            ("cargo test", "cargo test -p core"),
+            ("cargo test --test a", "cargo test --test b"),
+        ] {
+            assert!(
+                !clears(pass, failed, Some("storage::keeps")),
+                "{pass} / {failed}"
+            );
+        }
+        for (pass, failed) in [
+            ("npm test --workspace=api", "npm test --workspace=web"),
+            ("npm test -w api", "npm test -w web"),
+            ("npm --prefix api test", "npm --prefix web test"),
+            ("npm test", "npm test --workspace=web"),
+            ("pnpm --filter api test", "pnpm --filter web test"),
+            ("make test SUITE=a", "make test"),
+            ("make -C api test", "make -C web test"),
+            ("go test", "go test ./..."),
+            ("go test .", "go test ./billing"),
+            ("npx jest --shard=1/2", "npx jest"),
+        ] {
+            assert!(!clears(pass, failed, None), "{pass} / {failed}");
+        }
+    }
+
+    #[test]
+    fn the_same_run_spelled_otherwise_clears() {
+        for (pass, failed) in [
+            ("pytest", "pytest -x --tb=short -q"),
+            ("pytest -xvs --tb short -n 4 --no-header", "pytest"),
+            ("pytest", "pytest tests/a.py -k retry"),
+            ("pytest tests/a.py -v", "python -m pytest tests/a.py"),
+            ("pytest tests/a.py tests/b.py", "pytest tests/b.py"),
+            ("pytest -m slow -v", "pytest -m slow"),
+            ("cargo test --workspace --no-fail-fast -j 4", "cargo test"),
+            ("cargo test --workspace", "cargo test -p core keeps"),
+            (
+                "cargo test --test api -- --nocapture",
+                "cargo test --test api",
+            ),
+            ("cargo test", "cargo test --lib"),
+            ("go test ./... -count=1 -race", "go test ./billing"),
+            ("npm run test", "npm test"),
+            ("npm test 2>&1", "npm test -- tests/a.test.js"),
+            ("npx vitest run", "npx vitest run src/a.test.ts"),
+            ("npx jest --coverage", "npx jest --runInBand"),
+            ("make -j8 test", "make test"),
+        ] {
+            assert!(clears(pass, failed, None), "{pass} / {failed}");
+        }
+        assert!(!clears("bun run test", "bun test", None));
     }
 }
