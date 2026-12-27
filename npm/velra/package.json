@@ -1,6 +1,6 @@
 {
   "name": "velra",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Move your work to a fresh Claude Code session, with evidence of what was done, what was checked and what is still open",
   "keywords": ["claude-code", "coding-agents", "continuation", "hooks", "cli", "developer-tools"],
   "homepage": "https://github.com/aryanghai12/velra#readme",
