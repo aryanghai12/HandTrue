@@ -1,5 +1,5 @@
 ---
-source: crates/velra/tests/settings_edit.rs
+source: crates/handtrue/tests/settings_edit.rs
 expression: text
 ---
 {
@@ -15,7 +15,7 @@ expression: text
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "<VELRA_BIN>",
+                        "command": "<HANDTRUE_BIN>",
                         "args": [
                             "hook",
                             "stop"
@@ -28,7 +28,7 @@ expression: text
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "<VELRA_BIN>",
+                        "command": "<HANDTRUE_BIN>",
                         "args": [
                             "reduce"
                         ],
@@ -43,7 +43,7 @@ expression: text
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "<VELRA_BIN>",
+                        "command": "<HANDTRUE_BIN>",
                         "args": [
                             "hook",
                             "session-start"
@@ -58,7 +58,7 @@ expression: text
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "<VELRA_BIN>",
+                        "command": "<HANDTRUE_BIN>",
                         "args": [
                             "hook",
                             "user-prompt-submit"
@@ -74,7 +74,7 @@ expression: text
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "<VELRA_BIN>",
+                        "command": "<HANDTRUE_BIN>",
                         "args": [
                             "hook",
                             "pre-tool-use"
@@ -88,7 +88,7 @@ expression: text
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "<VELRA_BIN>",
+                        "command": "<HANDTRUE_BIN>",
                         "args": [
                             "hook",
                             "pre-tool-use"
@@ -102,7 +102,7 @@ expression: text
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "<VELRA_BIN>",
+                        "command": "<HANDTRUE_BIN>",
                         "args": [
                             "hook",
                             "pre-tool-use"
@@ -118,7 +118,7 @@ expression: text
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "<VELRA_BIN>",
+                        "command": "<HANDTRUE_BIN>",
                         "args": [
                             "hook",
                             "post-tool-use"
@@ -134,7 +134,7 @@ expression: text
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "<VELRA_BIN>",
+                        "command": "<HANDTRUE_BIN>",
                         "args": [
                             "hook",
                             "post-tool-use-failure"
@@ -149,7 +149,7 @@ expression: text
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "<VELRA_BIN>",
+                        "command": "<HANDTRUE_BIN>",
                         "args": [
                             "reduce"
                         ],
@@ -164,7 +164,7 @@ expression: text
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "<VELRA_BIN>",
+                        "command": "<HANDTRUE_BIN>",
                         "args": [
                             "hook",
                             "session-end"

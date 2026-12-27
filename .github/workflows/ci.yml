@@ -87,14 +87,14 @@ jobs:
         with:
           node-version: '22'
       - name: Build
-        run: cargo build --release --locked -p velra
+        run: cargo build --release --locked -p handtrue
       - name: Binary size budget (8 MB)
         shell: bash
         run: |
-          bin="target/release/velra"
-          [ -f "$bin" ] || bin="target/release/velra.exe"
+          bin="target/release/handtrue"
+          [ -f "$bin" ] || bin="target/release/handtrue.exe"
           size=$(wc -c < "$bin")
-          echo "velra binary: $size bytes"
+          echo "handtrue binary: $size bytes"
           if [ "$size" -gt 8388608 ]; then
             echo "::error::binary is $size bytes, budget is 8388608"
             exit 1
@@ -104,7 +104,7 @@ jobs:
       - name: Installers and npm launcher, with the real binary
         run: python ci/test_install.py
       - name: npm launcher
-        run: node --test npm/velra/test/launcher.test.js
+        run: node --test npm/handtrue/test/launcher.test.js
 
   repository:
     name: versions, docs, packages, workflows
@@ -173,7 +173,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Build
-        run: cargo build --release --locked -p velra
+        run: cargo build --release --locked -p handtrue
       - name: The benchmark's own tests
         run: |
           pip install pytest pytest-xdist
@@ -205,7 +205,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --test ipc_contract -- --ignored --nocapture
         env:
-          VELRA_FUZZ_SECONDS: 120
+          HANDTRUE_FUZZ_SECONDS: 120
 
   # The one check the protection of `main` asks for, so that adding a job
   # above does not mean changing the settings.

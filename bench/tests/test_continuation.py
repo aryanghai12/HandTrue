@@ -37,7 +37,7 @@ def hooks(event, **payload):
 if os.environ.get("FAKE_LOOK"):
     pathlib.Path(os.environ["FAKE_LOOK"], str(time.time_ns())).write_text(" ".join(os.listdir()))
     if "--settings" in sys.argv:
-        os.makedirs(".velra", exist_ok=True)
+        os.makedirs(".handtrue", exist_ok=True)
 if mode == "hooks" and "--settings" in sys.argv:
     hooks("SessionStart", source="resume" if resumed else "startup")
 for n, line in enumerate(sys.stdin):
@@ -48,7 +48,7 @@ for n, line in enumerate(sys.stdin):
         hooks("UserPromptSubmit", prompt=text)
     work = resumed or text.startswith("/pickup") or "not finished" in text or text == {go!r}
     if text.startswith("/pickup") and mode not in ("no-handoff", "hooks"):
-        say(type="system", subtype="hook_response", output="<VELRA_PICKUP v=1>")
+        say(type="system", subtype="hook_response", output="<HANDTRUE_PICKUP v=1>")
     first = {{"input_tokens": 10, "cache_read_input_tokens": 200000 if resumed else 10000,
              "cache_creation_input_tokens": 1000, "output_tokens": 1}}
     then = dict(first, cache_creation_input_tokens=5000)
@@ -81,13 +81,13 @@ def go(tmp_path, monkeypatch):
         pytest.skip("the stand-ins are scripts with a #! line")
     claude = script(tmp_path / "claude", FAKE_CLAUDE.format(
         python=sys.executable, go=tasks.CONTINUE, fixed=tasks.RETRY_FIXED))
-    velra = script(tmp_path / "velra", "#!/bin/sh\nexit 0\n")
+    handtrue = script(tmp_path / "handtrue", "#!/bin/sh\nexit 0\n")
 
-    def run(name="r", velra=velra, timeout_s=60, **env):
+    def run(name="r", handtrue=handtrue, timeout_s=60, **env):
         for k, v in env.items():
             monkeypatch.setenv(k, v)
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
-        return bench.replicate(tmp_path / name, A, claude=claude, velra=velra,
+        return bench.replicate(tmp_path / name, A, claude=claude, handtrue=handtrue,
                                model="m", context=2_000, budget=1.0,
                                timeout_s=timeout_s, seed=0)
     return run
@@ -132,10 +132,10 @@ def test_an_arm_cut_off_in_a_turn_is_not_compared(go):
 
 
 def test_the_real_binary_hands_over_and_stays_out_of_the_other_arms(go, tmp_path):
-    velra = BENCH.parent / "target" / "release" / "velra"
-    if not velra.is_file():
+    handtrue = BENCH.parent / "target" / "release" / "handtrue"
+    if not handtrue.is_file():
         pytest.skip("cargo build --release")
-    r = go(velra=velra, FAKE_MODE="hooks")
+    r = go(handtrue=handtrue, FAKE_MODE="hooks")
     assert bench.problem(r) is None, r
     said = {arm: [e["output"] for e in map(json.loads, (tmp_path / "r" / f"{arm}.jsonl")
                                          .read_text().splitlines())
@@ -162,11 +162,11 @@ def test_a_resumed_session_pays_only_for_what_it_adds(go):
     assert r["arms"]["summary"]["usd"] == 2.0
 
 
-def test_only_the_pickup_arm_can_see_velra(go, tmp_path):
+def test_only_the_pickup_arm_can_see_handtrue(go, tmp_path):
     seen = tmp_path / "seen"
     seen.mkdir()
     go(FAKE_LOOK=str(seen))
-    looks = [".velra" in p.read_text().split() for p in sorted(seen.iterdir())]
+    looks = [".handtrue" in p.read_text().split() for p in sorted(seen.iterdir())]
     # The old session, then the arms in order.
     assert looks == [False, True, False, False, False]
 

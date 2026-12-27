@@ -1,6 +1,6 @@
 """A full product pass against a locally built release binary.
 
-    cargo build --release -p velra && python scripts/smoke.py
+    cargo build --release -p handtrue && python scripts/smoke.py
 
 Drives the hook path exactly as Claude Code would - enable, a task with a
 failing test and an abandoned edit, `/pickup` in a new session, then status,
@@ -13,7 +13,7 @@ covers what only a real Claude Code session can show.
 """
 import io, json, os, shutil, subprocess, sys, tempfile
 
-# Velra's own output carries U+2713. Windows still hands Python a
+# HandTrue's own output carries U+2713. Windows still hands Python a
 # cp1252 stdout by default, which raises UnicodeEncodeError on the first line
 # this script prints, so reconfigure rather than ask every caller to export
 # PYTHONUTF8=1.
@@ -21,13 +21,13 @@ for stream in (sys.stdout, sys.stderr):
     if hasattr(stream, 'reconfigure'):
         stream.reconfigure(encoding='utf-8', errors='replace')
 
-exe = os.path.abspath('target/release/velra.exe' if os.name == 'nt' else 'target/release/velra')
-root = os.path.join(tempfile.gettempdir(), 'velra-e2e')
+exe = os.path.abspath('target/release/handtrue.exe' if os.name == 'nt' else 'target/release/handtrue')
+root = os.path.join(tempfile.gettempdir(), 'handtrue-e2e')
 shutil.rmtree(root, ignore_errors=True)
 home, proj, cfg = (os.path.join(root, d) for d in ('home', 'proj', 'claude'))
 os.makedirs(os.path.join(proj, 'src')); os.makedirs(cfg)
-env = dict(os.environ, VELRA_HOME=home, CLAUDE_CONFIG_DIR=cfg, CLAUDE_PROJECT_DIR=proj,
-           VELRA_CLAUDE_VERSION='2.1.268', TZ='UTC')
+env = dict(os.environ, HANDTRUE_HOME=home, CLAUDE_CONFIG_DIR=cfg, CLAUDE_PROJECT_DIR=proj,
+           HANDTRUE_CLAUDE_VERSION='2.1.268', TZ='UTC')
 settings = os.path.join(cfg, 'settings.json')
 io.open(settings, 'w', encoding='utf-8', newline='').write('{\n  // my settings\n  "model": "opus"\n}\n')
 before = io.open(settings, encoding='utf-8', newline='').read()
@@ -81,7 +81,7 @@ if got.strip():
     handoff = json.loads(got)["hookSpecificOutput"]["additionalContext"]
 else:
     # Out of time, on a busy machine: the skill then has the agent run this.
-    print('(the hook ran out of time; using `velra pickup`)')
+    print('(the hook ran out of time; using `handtrue pickup`)')
     handoff = cli('pickup', 'e2e-1')[1]
 print(handoff)
 for wanted in ('fix the flaky logout test', 'FAILED `pytest tests/test_auth.py -x`',

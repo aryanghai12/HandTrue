@@ -1,7 +1,7 @@
 # Benchmark: finishing a task after leaving a session
 
-**Run on 2026-12-27.** Claude Code 2.1.358, Sonnet 5.6, Linux x64, Velra at
-`ce296df`. Two tasks, two replicates each, 20 sessions. All four replicates
+**Run on 2026-12-27.** Claude Code 2.1.358, Sonnet 5.6, Linux x64, HandTrue at
+`ce296df`, when it was still called Velra. Two tasks, two replicates each, 20 sessions. All four replicates
 could be compared.
 
 An old session of about 190,000 tokens leaves a task unfinished. The same state
@@ -50,7 +50,7 @@ hour.
 
 - Two small trial runs came first and count for nothing. They showed a handoff
   that lacked the user's scope and next step (D173), a blank arm that could see
-  Velra's files, and a second task that the old session had already finished.
+  HandTrue's files, and a second task that the old session had already finished.
   All were changed before this run, which was the first and only one of its kind.
 - After the run, one calculation was corrected: the cost of a compaction that
   finds the cache expired had left out the compaction's own reading. It moved
@@ -59,8 +59,8 @@ hour.
 ## Do it yourself
 
 ```bash
-cargo build --release -p velra
-VELRA_ALLOW_LIVE_BENCHMARK=1 python bench/continuation/run.py --live \
+cargo build --release -p handtrue
+HANDTRUE_ALLOW_LIVE_BENCHMARK=1 python bench/continuation/run.py --live \
     --results bench/results/mine --task retry --task window --replicates 2 --parallel 2
 ```
 

@@ -1,4 +1,4 @@
-"""Records real test-runner output for `crates/velra-core/tests/outcome_corpus.rs`.
+"""Records real test-runner output for `crates/handtrue-core/tests/outcome_corpus.rs`.
 
 Each case is one command line run by bash over a small throwaway project. The
 truth is not read from the output: it is how the project was built (which of
@@ -20,7 +20,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parent.parent / "crates/velra-core/tests/fixtures/outcome_corpus.json"
+OUT = Path(__file__).resolve().parent.parent / "crates/handtrue-core/tests/fixtures/outcome_corpus.json"
 
 FILES = {
     # pytest and unittest
@@ -129,7 +129,7 @@ def main() -> None:
     if not bash:
         raise SystemExit("bash not found")
 
-    with tempfile.TemporaryDirectory(prefix="velra-corpus-", ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix="handtrue-corpus-", ignore_cleanup_errors=True) as tmp:
         root = Path(tmp).resolve()
         for rel, text in FILES.items():
             p = root / rel

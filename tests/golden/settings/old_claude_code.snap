@@ -1,5 +1,5 @@
 ---
-source: crates/velra/tests/settings_edit.rs
+source: crates/handtrue/tests/settings_edit.rs
 expression: text
 ---
 {
@@ -9,7 +9,7 @@ expression: text
         "hooks": [
           {
             "type": "command",
-            "command": "\"<VELRA_BIN>\" hook session-start",
+            "command": "\"<HANDTRUE_BIN>\" hook session-start",
             "timeout": 10
           }
         ]
@@ -20,7 +20,7 @@ expression: text
         "hooks": [
           {
             "type": "command",
-            "command": "\"<VELRA_BIN>\" hook user-prompt-submit",
+            "command": "\"<HANDTRUE_BIN>\" hook user-prompt-submit",
             "timeout": 10
           }
         ]
@@ -32,7 +32,7 @@ expression: text
         "hooks": [
           {
             "type": "command",
-            "command": "\"<VELRA_BIN>\" hook pre-tool-use",
+            "command": "\"<HANDTRUE_BIN>\" hook pre-tool-use",
             "timeout": 10
           }
         ]
@@ -42,7 +42,7 @@ expression: text
         "hooks": [
           {
             "type": "command",
-            "command": "\"<VELRA_BIN>\" hook pre-tool-use",
+            "command": "\"<HANDTRUE_BIN>\" hook pre-tool-use",
             "timeout": 10
           }
         ]
@@ -54,7 +54,7 @@ expression: text
         "hooks": [
           {
             "type": "command",
-            "command": "\"<VELRA_BIN>\" hook post-tool-use",
+            "command": "\"<HANDTRUE_BIN>\" hook post-tool-use",
             "timeout": 10
           }
         ]
@@ -65,7 +65,7 @@ expression: text
         "hooks": [
           {
             "type": "command",
-            "command": "\"<VELRA_BIN>\" hook stop",
+            "command": "\"<HANDTRUE_BIN>\" hook stop",
             "timeout": 10
           }
         ]
@@ -74,7 +74,7 @@ expression: text
         "hooks": [
           {
             "type": "command",
-            "command": "\"<VELRA_BIN>\" reduce",
+            "command": "\"<HANDTRUE_BIN>\" reduce",
             "async": true,
             "timeout": 30
           }
@@ -86,7 +86,7 @@ expression: text
         "hooks": [
           {
             "type": "command",
-            "command": "\"<VELRA_BIN>\" hook session-end",
+            "command": "\"<HANDTRUE_BIN>\" hook session-end",
             "timeout": 1
           }
         ]

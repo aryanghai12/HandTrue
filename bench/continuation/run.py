@@ -3,7 +3,7 @@
 result right?
 
     python bench/continuation/run.py --check
-    VELRA_ALLOW_LIVE_BENCHMARK=1 python bench/continuation/run.py --live \\
+    HANDTRUE_ALLOW_LIVE_BENCHMARK=1 python bench/continuation/run.py --live \\
         --results bench/results/continuation-1
 
 One old session works on a task and leaves it unfinished. The same unfinished
@@ -69,7 +69,7 @@ MIN_REPLICATES = 3
 NUDGE = "The task is not finished yet. Go on."
 NUDGES = 2
 
-LIVE_ENV = "VELRA_ALLOW_LIVE_BENCHMARK"
+LIVE_ENV = "HANDTRUE_ALLOW_LIVE_BENCHMARK"
 CLAUDE_FLAGS = ("-p", "--input-format", "stream-json", "--output-format",
                 "stream-json", "--verbose", "--include-hook-events",
                 "--permission-mode", "bypassPermissions", "--strict-mcp-config",
@@ -121,7 +121,7 @@ def drive(claude, args, cwd, env, log_path, next_turn, *, model, budget,
         def send(text: str) -> None:
             nonlocal sent
             sent += 1
-            log.write(json.dumps({"_velra_bench": "turn_start",
+            log.write(json.dumps({"_handtrue_bench": "turn_start",
                                   "turn": len(marks), "text": text}) + "\n")
             proc.stdin.write(json.dumps({"type": "user", "message": {
                 "role": "user",
@@ -310,7 +310,7 @@ def session_env(home: pathlib.Path, tree: pathlib.Path) -> dict:
            if k in keep or not (k.startswith("CLAUDE") or k == "AI_AGENT")}
     # The same python for the agent's tests as for the judge's.
     env["PATH"] = str(pathlib.Path(sys.executable).parent) + os.pathsep + env["PATH"]
-    return {**env, "VELRA_HOME": str(home), "CLAUDE_PROJECT_DIR": str(tree),
+    return {**env, "HANDTRUE_HOME": str(home), "CLAUDE_PROJECT_DIR": str(tree),
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "PYTHONDONTWRITEBYTECODE": "1"}
 
 
@@ -340,10 +340,10 @@ def replicate(out: pathlib.Path, name: str, **options) -> dict:
 
 def _replicate(out: pathlib.Path, work: pathlib.Path, own: pathlib.Path,
                task: tasks.Task, *,
-               claude, velra, model, context: int, budget: float,
+               claude, handtrue, model, context: int, budget: float,
                timeout_s: float, seed: int) -> dict:
     # The same path for every arm: Claude Code files a session under the
-    # directory it ran in. What is Velra's is elsewhere, where no arm looks.
+    # directory it ran in. What is HandTrue's is elsewhere, where no arm looks.
     tree = work / "live" / "tree"
     config, home = own / "config" / ".claude", own / "home"
     for d in (config, home):
@@ -354,11 +354,11 @@ def _replicate(out: pathlib.Path, work: pathlib.Path, own: pathlib.Path,
     exclude = tree / ".git" / "info" / "exclude"
     excluded = exclude.read_bytes()
     env = session_env(home, tree)
-    setup = subprocess.run([str(velra), "enable"], cwd=str(tree),
+    setup = subprocess.run([str(handtrue), "enable"], cwd=str(tree),
                            env={**env, "CLAUDE_CONFIG_DIR": str(config)},
                            capture_output=True, text=True)
     if setup.returncode:
-        raise SystemExit(f"velra enable failed:\n{setup.stdout}{setup.stderr}")
+        raise SystemExit(f"handtrue enable failed:\n{setup.stdout}{setup.stderr}")
     # The hooks by path, and /pickup from a directory whose skills are read.
     ours = ["--settings", str(config / "settings.json"),
             "--add-dir", str(config.parent)]
@@ -376,7 +376,7 @@ def _replicate(out: pathlib.Path, work: pathlib.Path, own: pathlib.Path,
     source = session("source", ours,
                      lambda n: script[n] if n < len(script) else None)
     # The reducer runs behind the last turn.
-    subprocess.run([str(velra), "status"], cwd=str(tree), env=env,
+    subprocess.run([str(handtrue), "status"], cwd=str(tree), env=env,
                    capture_output=True)
     record = {"task": task.name, "seed": seed, "model": model, "source": source,
               "source_context_tokens": context_size(requests(out / "source.jsonl")),
@@ -388,16 +388,16 @@ def _replicate(out: pathlib.Path, work: pathlib.Path, own: pathlib.Path,
         write_json(out / "replicate.json", record)
         return record
 
-    # The other arms find the tree as it is without Velra.
+    # The other arms find the tree as it is without HandTrue.
     saved = own / "saved"
     shutil.copytree(tree, saved, symlinks=True)
-    shutil.rmtree(saved / ".velra", ignore_errors=True)
+    shutil.rmtree(saved / ".handtrue", ignore_errors=True)
     (saved / ".git" / "info" / "exclude").write_bytes(excluded)
     go = tasks.CONTINUE
     # A copy of the old session is resumed, so that every arm that resumes it
-    # finds it as it was left. Velra stays out of the arms that do not use it.
+    # finds it as it was left. HandTrue stays out of the arms that do not use it.
     old = ["--resume", source["session_id"], "--fork-session"]
-    off = {"VELRA_DISABLE": "1"}
+    off = {"HANDTRUE_DISABLE": "1"}
     plans = {"pickup": (ours, [f"/pickup {go}"], None),
              "fresh": ([], [go], off),
              "reopen": (old, [go], off),
@@ -430,7 +430,7 @@ def _replicate(out: pathlib.Path, work: pathlib.Path, own: pathlib.Path,
             **look(task, tree), "requests": len(reqs),
             "nudges": max(0, len(run["marks"]) - len(turns)),
             "reread_tokens": reread(reqs),
-            "handoff_seen": "<VELRA_PICKUP" in text,
+            "handoff_seen": "<HANDTRUE_PICKUP" in text,
             # The old conversation is on this disk. An arm that went looking
             # for it was not the arm it is meant to be.
             "read_transcripts": opened_transcripts(stream),
@@ -585,7 +585,7 @@ def find_claude(explicit: str | None) -> pathlib.Path | None:
     return max(inside, key=version, default=None)
 
 
-def readiness(claude, velra) -> list[str]:
+def readiness(claude, handtrue) -> list[str]:
     """What stands in the way of a live run. Asks no model anything."""
     out = []
     if claude is None or not claude.is_file():
@@ -595,8 +595,8 @@ def readiness(claude, velra) -> list[str]:
                                 capture_output=True, text=True)
         if '"loggedIn": true' not in status.stdout:
             out.append("Claude Code is not logged in: run `claude`")
-    if not velra.is_file():
-        out.append(f"no {velra}: cargo build --release")
+    if not handtrue.is_file():
+        out.append(f"no {handtrue}: cargo build --release")
     if subprocess.run([sys.executable, "-m", "pytest", "--version"],
                       capture_output=True).returncode:
         out.append(f"{sys.executable} has no pytest, which scores the runs")
@@ -626,18 +626,18 @@ def main() -> int:
     ap.add_argument("--parallel", type=int, default=1,
                     help="replicates at the same time; the arms of one never are")
     ap.add_argument("--claude")
-    ap.add_argument("--velra", type=pathlib.Path, default=REPO_ROOT / "target"
-                    / "release" / ("velra.exe" if os.name == "nt" else "velra"))
+    ap.add_argument("--handtrue", type=pathlib.Path, default=REPO_ROOT / "target"
+                    / "release" / ("handtrue.exe" if os.name == "nt" else "handtrue"))
     args = ap.parse_args()
     if args.score:
         print(publish(args.score, score(args.score)))
         return 0
-    claude, velra = find_claude(args.claude), args.velra.resolve()
+    claude, handtrue = find_claude(args.claude), args.handtrue.resolve()
     plan = [(n, seed) for seed in range(args.replicates)
             for n in args.task or list(tasks.TASKS)[:1]]
-    missing = readiness(claude, velra)
+    missing = readiness(claude, handtrue)
     sessions = len(plan) * (1 + len(ARMS))
-    print(f"claude: {claude}\nvelra:  {velra}\n{sessions} sessions, at most "
+    print(f"claude: {claude}\nhandtrue:  {handtrue}\n{sessions} sessions, at most "
           f"${sessions * args.budget:.0f} in all")
     for m in missing:
         print(f"  needs: {m}")
@@ -653,7 +653,7 @@ def main() -> int:
     root.mkdir(parents=True, exist_ok=True)
     git = lambda *a: tasks.run(["git", *a], REPO_ROOT).stdout.strip()  # noqa: E731
     now = {"scripts_sha256": scripts_sha256(),
-           "velra_sha256": hashlib.sha256(velra.read_bytes()).hexdigest(),
+           "handtrue_sha256": hashlib.sha256(handtrue.read_bytes()).hexdigest(),
            "claude_version": tasks.run([claude, "--version"], REPO_ROOT).stdout.strip(),
            "commit": git("rev-parse", "HEAD"), "plan": plan, "model": args.model,
            "context": args.context, "budget": args.budget, "arms": ARMS}
@@ -677,7 +677,7 @@ def main() -> int:
             r = json.loads(done.read_text(encoding="utf-8"))
             if set(r["arms"]) == set(ARMS) or r.get("invalid"):
                 return r
-        return replicate(out, name, claude=claude, velra=velra, model=args.model,
+        return replicate(out, name, claude=claude, handtrue=handtrue, model=args.model,
                          context=args.context, budget=args.budget,
                          timeout_s=args.timeout, seed=seed)
 

@@ -1,0 +1,31 @@
+[package]
+name = "handtrue-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "HandTrue core: the event log, the reducer, and the evidence a handoff is built from."
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Test-only seams, enabled by `handtrue/fault-injection`.
+fault-injection = []
+
+[dependencies]
+aho-corasick = "1.1.5"
+blake3 = "1.8.7"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+ignore = "0.4.35"
+regex = "1.13.1"
+rusqlite = { version = "0.41.1", features = ["backup", "bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+
+[dev-dependencies]
+proptest = "1.11.0"
+tempfile = "3.27.0"

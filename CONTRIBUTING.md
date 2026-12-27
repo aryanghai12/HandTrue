@@ -1,6 +1,6 @@
-# Contributing to Velra
+# Contributing to HandTrue
 
-Thanks for helping. Velra runs inside other people's Claude Code sessions,
+Thanks for helping. HandTrue runs inside other people's Claude Code sessions,
 so the bar is less about features than about never getting in the way and
 never overstating what it does.
 
@@ -16,7 +16,7 @@ never overstating what it does.
    path (`ci/check-no-network-deps.sh` enforces it), no telemetry, no model
    calls.
 4. **Record decisions.** Every resolved ambiguity or behavioural change gets
-   a numbered row in [`DECISIONS.md`](DECISIONS.md) (currently D1–D174),
+   a numbered row in [`DECISIONS.md`](DECISIONS.md) (currently D1–D175),
    with what was reproduced or measured to justify it.
 5. **Claims follow evidence.** Documentation says what the code does and
    what was measured, and nothing more. [docs/GUARANTEES.md](docs/GUARANTEES.md)
@@ -28,9 +28,9 @@ Toolchain, repository layout and build details are in
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). In short:
 
 ```bash
-git clone https://github.com/aryanghai12/Velra.git
-cd Velra
-cargo build --release -p velra
+git clone https://github.com/aryanghai12/HandTrue.git
+cd HandTrue
+cargo build --release -p handtrue
 ```
 
 Rust 1.98 or newer, a C compiler for the bundled SQLite, and Python 3.10+
@@ -48,14 +48,14 @@ of the dependencies and the hook latency budgets (reported, not gating).
 
 - **Hook path.** `main.rs` dispatches hooks before clap or any
   initialisation; keep work there minimal. Test through the real binary
-  (`crates/velra/tests/common`), not only through the library.
+  (`crates/handtrue/tests/common`), not only through the library.
 - **Evidence.** Never lower the bar for `PASSED`. A change to how results are
   read must keep the recorded corpus without a false result
-  (`crates/velra-core/tests/outcome_corpus.rs`).
-- **Settings.** `velra disable` must restore the settings file byte for
-  byte; `crates/velra/tests/settings_edit.rs` guards it.
+  (`crates/handtrue-core/tests/outcome_corpus.rs`).
+- **Settings.** `handtrue disable` must restore the settings file byte for
+  byte; `crates/handtrue/tests/settings_edit.rs` guards it.
 - **Workspace identity** lives in one function,
-  `velra_core::workspace::resolve`. Do not re-derive it.
+  `handtrue_core::workspace::resolve`. Do not re-derive it.
 - **Documentation.** Update the page in `docs/` that describes the
   behaviour, and add a `CHANGELOG.md` entry under the unreleased version.
   If a claim in [GUARANTEES.md](docs/GUARANTEES.md) changes strength, move
@@ -66,12 +66,12 @@ of the dependencies and the hook latency budgets (reported, not gating).
 The benchmark is only worth something if nobody can quietly tune it. Its
 targets are in the plan and in the script, and the script's hash goes into every
 run. Do not change either to make a run pass, and publish the losses. A live run
-needs `--live` and `VELRA_ALLOW_LIVE_BENCHMARK=1`, and uses up a plan's
+needs `--live` and `HANDTRUE_ALLOW_LIVE_BENCHMARK=1`, and uses up a plan's
 allowance or costs money. See [`bench/README.md`](bench/README.md).
 
 ## Reporting bugs and security issues
 
-Open an issue with `velra --version`, `velra doctor --json`, your OS and
+Open an issue with `handtrue --version`, `handtrue doctor --json`, your OS and
 Claude Code version. Handoffs and logs
 quote your prompts and file paths: review what you paste.
 

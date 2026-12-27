@@ -1,4 +1,4 @@
-<h1 align="center">Velra</h1>
+<h1 align="center">HandTrue</h1>
 
 <p align="center"><strong>Move your work to a fresh Claude Code session, with evidence.</strong></p>
 
@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/aryanghai12/Velra/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/aryanghai12/Velra/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/aryanghai12/HandTrue/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/aryanghai12/HandTrue/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
 </p>
 
@@ -27,7 +27,7 @@ re-processes all of it. A new session is cheap, but it does not know which of
 three failing tests is yours, the rule you stated once in chat, the approach you
 already rejected, or whether the last "done" was ever checked.
 
-Velra closes that gap. In a new session:
+HandTrue closes that gap. In a new session:
 
 ```text
 > /pickup
@@ -65,12 +65,12 @@ be prepared.
 | | |
 |---|---|
 | **`/pickup`** | continue any earlier session of the project in a new one |
-| **A line after each coding turn** | `Velra: test_retry passed 14:31 · ledger.py changed since, not re-checked`. For you, not sent to the model |
-| **`.velra/STATE.md`** | the same record to read yourself, kept out of every commit |
+| **A line after each coding turn** | `HandTrue: test_retry passed 14:31 · ledger.py changed since, not re-checked`. For you, not sent to the model |
+| **`.handtrue/STATE.md`** | the same record to read yourself, kept out of every commit |
 | **A held message** | returning to a very large, cold session, your first message is held once, with the cheaper option |
 | **No AI co-author lines** | in the agent's commits and pull requests, without Git hooks. People are never removed |
 
-Each part can be turned off: `velra set <name> off`.
+Each part can be turned off: `handtrue set <name> off`.
 
 **It says what was seen, not what it means.** `PASSED` needs the test runner's
 own word for it. `pytest | tail` with no summary is "result unclear", and the
@@ -79,15 +79,17 @@ agent's "done" without a check is reported as exactly that.
 ## Install
 
 ```bash
-git clone https://github.com/aryanghai12/Velra.git && cd Velra
-cargo install --path crates/velra --locked      # Rust 1.98+ and a C compiler
-velra setup                                     # lists every change, asks once
+git clone https://github.com/aryanghai12/HandTrue.git && cd HandTrue
+cargo install --path crates/handtrue --locked      # Rust 1.98+ and a C compiler
+handtrue setup                                     # lists every change, asks once
 ```
 
 Then work as usual, and type `/pickup` in the next new session.
 
-The published 0.1.2 (installers, npm, crates.io) does not have `/pickup` yet.
-`velra disable` removes everything and restores your settings.
+The installers, npm and crates.io have HandTrue from 0.3.0 on. Up to 0.2.0 it
+was called **Velra**; `handtrue setup` takes over from it and
+[keeps your record](docs/INSTALL.md#from-velra).
+`handtrue disable` removes everything and restores your settings.
 [All install methods](docs/INSTALL.md).
 
 ## Does it help?
@@ -117,7 +119,7 @@ saving on longer work. [Method, limits and raw results](docs/BENCHMARK.md).
 - It works with Claude Code only.
 
 Everything stays on your machine: no network code in the hooks, no model calls,
-no telemetry. A failure inside Velra never stops your work.
+no telemetry. A failure inside HandTrue never stops your work.
 
 ## More
 

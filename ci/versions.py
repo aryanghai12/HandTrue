@@ -17,10 +17,10 @@ V = r"(\d+\.\d+\.\d+)"
 #: file, pattern around the version, how often it occurs.
 PLACES = (
     ("Cargo.toml", rf'(?m)^version = "{V}"$', 1),
-    ("crates/velra/Cargo.toml", rf'velra-core = \{{ version = "{V}"', 1),
-    ("Cargo.lock", rf'name = "velra(?:-core)?"\nversion = "{V}"', 2),
-    ("npm/velra/package.json", rf'"version": "{V}"', 1),
-    ("install/homebrew/velra.rb", rf'(?m)^  version "{V}"$', 1),
+    ("crates/handtrue/Cargo.toml", rf'handtrue-core = \{{ version = "{V}"', 1),
+    ("Cargo.lock", rf'name = "handtrue(?:-core)?"\nversion = "{V}"', 2),
+    ("npm/handtrue/package.json", rf'"version": "{V}"', 1),
+    ("install/homebrew/handtrue.rb", rf'(?m)^  version "{V}"$', 1),
 )
 
 
@@ -35,7 +35,7 @@ def found() -> dict:
         if len(versions) != count:
             sys.exit(f"{rel}: expected {count} version(s), found {versions}")
         out[rel] = versions
-    json.loads(text("npm/velra/package.json"))
+    json.loads(text("npm/handtrue/package.json"))
     return out
 
 

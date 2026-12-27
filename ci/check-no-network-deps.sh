@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # J3: no network-capable crate may be linked into the hook path.
 #
-# Velra never makes a network request at runtime. This check fails the build if
+# HandTrue never makes a network request at runtime. This check fails the build if
 # an HTTP client, TLS stack, DNS resolver or socket library appears anywhere in
 # the normal (non-dev, non-build) dependency graph.
 

@@ -5,6 +5,9 @@ deviation from its letter, with a one-line rationale. The spec's tie-breaker
 order is applied throughout: (1) never block or visibly disturb Claude Code,
 (2) preserve data, (3) choose the simplest option.
 
+HandTrue was called Velra until 0.2.0 (D175). Rows up to D174 keep the names of
+their time: read `velra` as `handtrue`, and `crates/velra` as `crates/handtrue`.
+
 ## Claude Code compatibility (§6.3, `compat`)
 
 | # | Decision | Rationale |
@@ -325,3 +328,9 @@ order is applied throughout: (1) never block or visibly disturb Claude Code,
 | ID | Decision | Rationale |
 |---|---|---|
 | D174 | An armed event is let go of only once its spool file is whole, and the lock on what is armed is held during the write, by the hook and by the watchdog alike. The stress test of concurrent hooks accounts for every event: what is missing must be in `errors.log` as a deadline before the input was read | A hook that met a locked database let go of its event and then wrote it. A deadline between the two ended the process with nothing saved, and logged "no event armed". Seen as 87 of 90 events on a Windows CI runner; reproduced by stalling the write (`a_deadline_while_the_spool_is_written_loses_nothing`), which lost the event before the change. Four lines with the same text are in one user's log from October. Completes D145 and D153 |
+
+## A new name
+
+| ID | Decision | Rationale |
+|---|---|---|
+| D175 | Velra is renamed HandTrue, everywhere at once: binary, crates, npm package, `~/.handtrue`, `.handtrue/`, `HANDTRUE_*` and the tags of a handoff. No `velra` alias is kept. `enable` takes over an installation of Velra: it copies the database through SQLite's backup, with the spool, options, state and backups, and leaves `~/.velra` in place with a note that marks it as copied. Velra's handlers count as our own, so they are replaced where they stand and `disable` removes them. Settings that cannot be edited stop it before the copy, and a failed copy stops it before the settings. A `$HANDTRUE_HOME` of one's own takes nothing over unless `$VELRA_HOME` is set too. `VELRA_DISABLE` and `velra_` tags in recorded prompts are still understood. Old changelog entries, these rows, benchmark results, measured fixtures and the first specifications keep the old name | Two sets of hooks would record everything twice, and a fresh start would lose the history that is the product. Copied and not moved, because the registered binary can live in `~/.velra` (`bin/`, the npm cache) and sessions that are open keep calling it. The rule about `$HANDTRUE_HOME` keeps a trial or a test from reading the real record and cleaning real repositories. It is 0.3.0 because the npm launcher and `cargo binstall` fetch the release of their own version, and the archives of 0.2.0 are named `velra-*` |

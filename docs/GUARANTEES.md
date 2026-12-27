@@ -1,7 +1,7 @@
 # Guarantees and limits
 
 What the current source promises, and on what evidence. Test names are real:
-`cargo test -p velra --test pickup`. Numbers like D151 are rows in
+`cargo test -p handtrue --test pickup`. Numbers like D151 are rows in
 [DECISIONS.md](../DECISIONS.md).
 
 ## Guaranteed
@@ -11,18 +11,19 @@ Enforced by the code and checked by tests.
 | Property | What holds | Checked by |
 |---|---|---|
 | **Local-first** | No network-capable crate is linked into the hook path. No model is called. No telemetry. | `ci/check-no-network-deps.sh`; `security::j3_no_network_capable_crate_is_linked` |
-| **One file inside your repository, never in a commit** | State lives under `$VELRA_HOME`. In a Git repository Velra also writes `.velra/STATE.md`, only after `.velra/` is in the clone's `.git/info/exclude`, and never over a file that is not its own or that Git tracks. Outside both it edits your user-level Claude Code settings and installs the `/pickup` skill. `disable` removes all of it. | `statefile::tests`; `pickup::setup_asks_first_and_disable_leaves_nothing_behind`, `a_hundred_agent_commits_carry_no_ai_line_and_the_repo_keeps_its_hooks`; `settings_edit.rs` |
-| **Two things are ever stopped** | A commit or pull request command that carries an AI co-author line, and once per return the first message into a session of over 200,000 tokens after more than an hour. Both can be turned off. Nothing is stopped when Velra fails or runs out of time. | `pickup::ordinary_coding_is_never_blocked`, `a_large_cold_session_is_held_once_and_only_for_a_person`, `an_attribution_choice_of_the_users_is_kept` |
+| **One file inside your repository, never in a commit** | State lives under `$HANDTRUE_HOME`. In a Git repository HandTrue also writes `.handtrue/STATE.md`, only after `.handtrue/` is in the clone's `.git/info/exclude`, and never over a file that is not its own or that Git tracks. Outside both it edits your user-level Claude Code settings and installs the `/pickup` skill. `disable` removes all of it. | `statefile::tests`; `pickup::setup_asks_first_and_disable_leaves_nothing_behind`, `a_hundred_agent_commits_carry_no_ai_line_and_the_repo_keeps_its_hooks`; `settings_edit.rs` |
+| **Two things are ever stopped** | A commit or pull request command that carries an AI co-author line, and once per return the first message into a session of over 200,000 tokens after more than an hour. Both can be turned off. Nothing is stopped when HandTrue fails or runs out of time. | `pickup::ordinary_coding_is_never_blocked`, `a_large_cold_session_is_held_once_and_only_for_a_person`, `an_attribution_choice_of_the_users_is_kept` |
 | **A handoff keeps what matters** | A `/pickup` handoff never exceeds 2,500 estimated tokens or 9,500 characters; the goal, the rules and the evidence are cut last. What was recorded before an agent was killed is in it. | `handoff::tests::whatever_the_size_it_fits_and_keeps_goal_rules_and_evidence`; `pickup::twenty_handoffs_carry_the_goal_the_rules_and_the_evidence`, `killed_at_any_of_twenty_points_the_record_holds_what_happened` |
 | **"No changes since" is only said after looking** | Every file Git does not ignore was looked at; otherwise it says "not checked". A file that holds what it held when the check ran is not listed, whatever its time says. | `changes::tests`; `pickup::a_file_written_again_with_the_same_content_has_not_changed` |
-| **Hooks fail open** | Every `velra hook …` and `velra reduce` exits 0, writes nothing to stderr, and writes at most one JSON object to stdout, including on panic, timeout, a locked, corrupt or read-only database, and malformed input. | `fail_open.rs`; `ipc_contract::b1_*`, `b2_fuzz_*` |
-| **Redaction before persistence** | Strings matching Velra's secret detectors are replaced with `[REDACTED:<kind>]` before anything is written, the spool included. Sensitive paths are stored as path and hash only. | `security::j1_secrets_never_reach_the_database_or_the_handoff`, `a_planted_secret_reaches_no_persisted_or_printed_surface`, `j2_sensitive_paths_store_only_the_path_and_hash` |
-| **Settings restored byte for byte** | `velra disable` returns the settings file to its pre-`enable` bytes when Velra's hooks were the only ones added. Comments, key order and a UTF-8 BOM are kept. | `settings_edit.rs`; `platform::a_settings_file_with_a_byte_order_mark_keeps_it_through_enable_and_disable` |
+| **Hooks fail open** | Every `handtrue hook …` and `handtrue reduce` exits 0, writes nothing to stderr, and writes at most one JSON object to stdout, including on panic, timeout, a locked, corrupt or read-only database, and malformed input. | `fail_open.rs`; `ipc_contract::b1_*`, `b2_fuzz_*` |
+| **Redaction before persistence** | Strings matching HandTrue's secret detectors are replaced with `[REDACTED:<kind>]` before anything is written, the spool included. Sensitive paths are stored as path and hash only. | `security::j1_secrets_never_reach_the_database_or_the_handoff`, `a_planted_secret_reaches_no_persisted_or_printed_surface`, `j2_sensitive_paths_store_only_the_path_and_hash` |
+| **Settings restored byte for byte** | `handtrue disable` returns the settings file to its pre-`enable` bytes when HandTrue's hooks were the only ones added. Comments, key order and a UTF-8 BOM are kept. | `settings_edit.rs`; `platform::a_settings_file_with_a_byte_order_mark_keeps_it_through_enable_and_disable` |
+| **Taking over from Velra loses nothing** | `enable` copies the record of the earlier name and never changes or deletes it, apart from adding a note. If the copy fails, or the settings cannot be edited, Velra stays set up as it was. | `takeover.rs` |
 | **No event loss under tested contention** | Concurrent hook processes, a held write lock, an interrupted reduce and a corrupt database lose no recorded event and store none twice. | `storage::c1_*`–`c6_*`; `storage_faults.rs` |
-| **A pass was seen** | `PASSED` needs the runner's own exit status or its own summary. On 442 recorded runs of seven runners there is no false pass and no false failure. | `velra-core` `outcome_corpus.rs` |
+| **A pass was seen** | `PASSED` needs the runner's own exit status or its own summary. On 442 recorded runs of seven runners there is no false pass and no false failure. | `handtrue-core` `outcome_corpus.rs` |
 | **One workspace** | A session's work is handed only to a session of the same workspace, and only when asked. The hook and the CLI find the workspace with one function. | `workspace_identity.rs` |
 
-"Estimated tokens" are Velra's own estimate. `token_estimate.rs` checks that it
+"Estimated tokens" are HandTrue's own estimate. `token_estimate.rs` checks that it
 stays above real tokenizer counts on ten recorded texts.
 
 ## Supported
@@ -30,16 +31,16 @@ stays above real tokenizer counts on ten recorded texts.
 These work and are tested against recorded Claude Code payloads, but depend
 on Claude Code:
 
-- **Hook delivery.** Velra only runs when Claude Code runs its hooks. A
-  managed policy, `"disableAllHooks": true`, `VELRA_DISABLE=1` or
-  `~/.velra/disabled` stop it. `velra doctor` reports the first two.
+- **Hook delivery.** HandTrue only runs when Claude Code runs its hooks. A
+  managed policy, `"disableAllHooks": true`, `HANDTRUE_DISABLE=1` or
+  `~/.handtrue/disabled` stop it. `handtrue doctor` reports the first two.
 - **Payload shapes.** Hook input and transcripts are not a stable public
-  interface. Velra parses them tolerantly. Its fixtures are recorded from
+  interface. HandTrue parses them tolerantly. Its fixtures are recorded from
   Claude Code 2.1.272 (`tests/fixtures/claude-code/2.1.272/`), and the live
   benchmark ran on 2.1.358.
 - **Version gates.** Which hooks are registered depends on the detected
   Claude Code version ([Configuration](CONFIGURATION.md#hook-registration)).
-  After a Claude Code upgrade, run `velra enable` again.
+  After a Claude Code upgrade, run `handtrue enable` again.
 
 ## Known limitations
 
@@ -47,7 +48,7 @@ on Claude Code:
   reverts. Of the agent's prose, only up to 1 KB of a turn's last message is
   kept. Its reasoning is never captured. A reverted edit says *what* changed,
   not *why*.
-- **Only what Velra watched.** Sessions from before `velra enable`, and checks
+- **Only what HandTrue watched.** Sessions from before `handtrue enable`, and checks
   run outside Claude Code, are not there.
 - **Rules are found by wording.** Some task instructions read like rules and
   are listed as such; an unusual wording can be missed.
@@ -65,9 +66,9 @@ the hook is stored once. Three cases are not covered:
   milliseconds are stored twice;
 - `prompt_id` duplicates are not eliminated globally: nothing establishes
   that Claude Code never repeats one, so it is not treated as unique;
-- if an older Velra binary and this one are both registered, the older one
+- if an older HandTrue binary and this one are both registered, the older one
   still writes its old key, and a tool call can be stored twice.
-  `velra enable` reduces Velra's registrations in your user-level settings
+  `handtrue enable` reduces HandTrue's registrations in your user-level settings
   file to one, whatever binary path they name. It never touches
   project-level `.claude/settings*.json`, so a copy registered there stays
   registered (D110).
