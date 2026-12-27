@@ -92,7 +92,19 @@ The published 0.1.2 (installers, npm, crates.io) does not have `/pickup` yet.
 
 ## Does it help?
 
-BENCHMARK_PLACEHOLDER
+An old session of 190,000 tokens left a task unfinished. It was finished in four
+ways, four times each (Sonnet 5.6, two tasks):
+
+| Continued by | Correct | Cost, coming back later |
+|---|---:|---:|
+| **`/pickup` in a new session** | **4 of 4** | **$0.11** |
+| A new session with only the repository | 0 of 4 | $0.13 |
+| Reopening the old session | 4 of 4 | $0.83 |
+| Reopening and compacting it | 4 of 4 | $0.87 |
+
+Every blank session made the test pass, and every one also changed code the user
+had said to leave alone. What was left to do was small, so expect a smaller
+saving on longer work. [Method, limits and raw results](docs/BENCHMARK.md).
 
 ## What it does not do
 

@@ -8,6 +8,13 @@ All notable changes to Velra are documented here. The format follows
 
 Run `velra enable` once after upgrading. Until then the parts below stay off.
 
+### Measured
+
+- Finishing a task by `/pickup` was as often correct as reopening the old session
+  (4 of 4) and cost 86% to 87% less once the cache had expired. A new session
+  without a handoff was correct 0 of 4 times.
+  ([docs/BENCHMARK.md](docs/BENCHMARK.md))
+
 ### Removed
 
 - **`velra restore`, `velra inspect`, and the capsule Velra wrote back after a
@@ -138,7 +145,7 @@ afterwards.
   renders its operational state into a capsule of 740 estimated tokens by
   default, never more than 1,000, and stages it under
   `~/.velra/staged/<workspace_id>/`. `--list`, `--dry-run`, `--clear` and
-  `--json` make it scriptable. [docs/RESTORE.md](docs/RESTORE.md).
+  `--json` make it scriptable. [https://github.com/aryanghai12/Velra/blob/v0.1.2/docs/RESTORE.md](https://github.com/aryanghai12/Velra/blob/v0.1.2/docs/RESTORE.md).
 - **`SessionStart` delivery of a staged capsule.** The next new session in
   that workspace (source `startup`) claims it at most once and receives it
   as `additionalContext`, with a `systemMessage` naming the source session.
@@ -167,10 +174,10 @@ afterwards.
 - **Benchmark evidence.** A preregistered live requalification
   (`velra-tokenburn` v1.1.0), an offline replay of its source ledgers
   through the release binary, and hook latency on the release binary
-  ([docs/BENCHMARK.md](docs/BENCHMARK.md)); tools `bench/tokenburn/replay.py`,
+  ([docs/BENCHMARK.md](https://github.com/aryanghai12/Velra/blob/v0.1.2/docs/BENCHMARK.md)); tools `bench/tokenburn/replay.py`,
   `bench/legacy/spawn_floor.py`, `scripts/doc_assets.py`.
 - **Documentation**: new [GUARANTEES](docs/GUARANTEES.md),
-  [DEVELOPMENT](docs/DEVELOPMENT.md) and [TESTING](docs/TESTING.md) pages;
+  [DEVELOPMENT](docs/DEVELOPMENT.md) and [TESTING](https://github.com/aryanghai12/Velra/blob/v0.1.2/docs/TESTING.md) pages;
   every other active page rebuilt against the implementation.
 
 ### Changed
@@ -342,7 +349,7 @@ First release. One job: your task survives `/compact` in Claude Code.
 ### Fixed
 
 Five defects found by the empirical benchmark in
-[BENCHMARK_REPORT.md](BENCHMARK_REPORT.md), all of them in what reaches the
+[BENCHMARK_REPORT.md](https://github.com/aryanghai12/Velra/blob/v0.1.2/BENCHMARK_REPORT.md), all of them in what reaches the
 capsule rather than in how it is delivered. The benchmark's §15 has the detail.
 
 - **The capsule now fits its budget.** `estimate_tokens` assumed 3.2 characters

@@ -334,7 +334,7 @@ def replicate(out: pathlib.Path, name: str, **options) -> dict:
                                   tasks.TASKS[name], **options)
         finally:
             ours = transcripts(work / "live" / "tree")
-            if work.name in ours.name:
+            if re.sub(r"[^A-Za-z0-9]", "-", work.name) in ours.name:
                 shutil.rmtree(ours, ignore_errors=True)
 
 

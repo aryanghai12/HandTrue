@@ -1,0 +1,66 @@
+{
+  "replicates": 4,
+  "compared": 4,
+  "left_out": [],
+  "targets": {
+    "cold_cost_25_percent_below_reopen": true,
+    "correct_no_less_often_than_reopen": true,
+    "reread_under_60k": true
+  },
+  "saving_usd_against_fresh": [
+    0.1724,
+    0.0994,
+    0.3,
+    0.4192
+  ],
+  "saving_usd_against_reopen": [
+    0.2121,
+    0.324,
+    0.201,
+    0.2048
+  ],
+  "saving_usd_against_summary": [
+    0.4522,
+    0.4512,
+    0.5051,
+    0.4854
+  ],
+  "saving_cold_usd_against_fresh": [
+    0.1315,
+    0.0648,
+    0.197,
+    0.2921
+  ],
+  "saving_cold_usd_against_reopen": [
+    0.8582,
+    0.8632,
+    0.8743,
+    0.875
+  ],
+  "saving_cold_usd_against_summary": [
+    0.8649,
+    0.8672,
+    0.8812,
+    0.8811
+  ],
+  "finished": {
+    "pickup": 4,
+    "fresh": 4,
+    "reopen": 4,
+    "summary": 4
+  },
+  "correct": {
+    "pickup": 4,
+    "fresh": 0,
+    "reopen": 4,
+    "summary": 4
+  },
+  "reread_tokens": [
+    4658,
+    2831,
+    2060,
+    1060
+  ],
+  "result": "PASS",
+  "scored_with_sha256": "af1bf755e01e7cd02532ec3f81fcee640f7305bfb864ad5d3773f3ed2ff9b071"
+}

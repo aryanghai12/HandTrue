@@ -1,7 +1,7 @@
 # Product plan: Velra
 
-Status: proposal, version 2, 2026-12-26. Phases 0 and 1 are built; the [build plan](#build-plan) has their results.
-What remains of both is checking the apps by hand. Phase 2 has a benchmark that has not been run. Nothing after it is built.
+Status: version 2, 2026-12-26; results updated 2026-12-27. Phases 0 and 1 are built, and the Phase 2 benchmark has passed its targets; the [build plan](#build-plan) has the results.
+What remains is checking the apps by hand, and the launch test. Phases 3 to 5 are not built.
 "Velra" is used as the working name; see [Names](#names).
 
 ## The product in one line
@@ -326,13 +326,23 @@ Each phase must pass its test before the next one starts.
 | Killed mid-task | 20 of 20 correct, each cut off at a different step |
 | Agent commits | 100 commits in a real Git repository: no AI line, every human co-author kept, the repository's own hooks ran each time |
 | Ordinary coding | Nothing blocked in 60 scripted turns |
+| Real `/pickup`s after that | Two more in VS Code. They showed two false statements, "66 files changed since" after a merge and stale failing files, now fixed: [D170](../DECISIONS.md) |
+| Compaction and restore | Removed. Neither is in this plan, and in 80 days they were used three times and never: [D169](../DECISIONS.md) |
 | First real `/pickup` (VS Code) | The handoff arrived, through the skill. It showed four faults no scripted test had, now fixed: [D165 and D166](../DECISIONS.md) |
-| The rest, in the terminal, VS Code and desktop app | **Not tested yet.** Needs a person at each app ([steps 22–26](E2E_CHECKLIST.md#pickup-with-evidence-after-012)) |
+| The rest, in the terminal, VS Code and desktop app | **Not tested yet.** Needs a person at each app ([steps 4–9](E2E_CHECKLIST.md#steps)) |
 
 ### Phase 2: Measure it, then launch
 - Run the full-task benchmark and publish it, then run the launch test.
 
-**So far:** `bench/continuation/run.py` compares three of the five ways: reopening, Claude Code's summary, and Velra. It has been tested with a stand-in for Claude Code, not run. Still to do: the live run, which costs money, and the arms for claude-mem and super-token-saver.
+**Results so far** (2026-12-27, [benchmark](BENCHMARK.md)):
+
+| Target | Result |
+|---|---|
+| Total cost to finish, at least 25% lower than reopening | **86% to 87% lower** when the cache has expired; 20% to 32% within minutes |
+| Finished correctly, no worse than reopening | **4 of 4**, as with reopening. A new session without a handoff: 0 of 4 |
+| Re-read after pickup, under 60K | **1K to 5K** |
+
+The work left over was small, so the share saved is smaller on longer work. Still to do: the arms for claude-mem and super-token-saver, and the launch test.
 
 **Pass:** the [targets below](#how-we-prove-it-works). If the cost target fails, savings are dropped from the message and the product is sold on evidence alone.
 
