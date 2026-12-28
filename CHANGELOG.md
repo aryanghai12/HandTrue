@@ -7,6 +7,11 @@ Velra, and the entries keep the names of their time. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A logo: an H whose two sides are the old and the new session, joined by a check.
+  The README opens with it and with a short film of what `/pickup` does.
+
 ## [0.3.1] — 2026-12-28
 
 What came out of reading every source file and holding the documentation
