@@ -1,3 +1,5 @@
+<img alt="HandTrue" src="https://raw.githubusercontent.com/aryanghai12/HandTrue/main/docs/assets/logo-light.png" height="64">
+
 # HandTrue
 
 **Move your work to a fresh Claude Code session, with evidence.**

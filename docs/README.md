@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <img alt="HandTrue" src="assets/logo-light.svg" height="44">
+</picture>
+
 # HandTrue documentation
 
 | Page | For |

@@ -1,4 +1,9 @@
-<h1 align="center">HandTrue</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img alt="HandTrue" src="docs/assets/logo-light.svg" height="64">
+  </picture>
+</h1>
 
 <p align="center"><strong>Move your work to a fresh Claude Code session, with evidence.</strong></p>
 
@@ -18,6 +23,10 @@
   <a href="docs/CLI.md"><strong>CLI</strong></a> ·
   <a href="docs/BENCHMARK.md"><strong>Benchmark</strong></a> ·
   <a href="docs/GUARANTEES.md"><strong>Guarantees</strong></a>
+</p>
+
+<p align="center">
+  <img alt="A new session forgets everything. Type /pickup and HandTrue hands it your goal, your rules, what was tested and what you rejected." src="docs/assets/handtrue-launch.gif" width="800">
 </p>
 
 ---

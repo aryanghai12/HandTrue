@@ -13,6 +13,7 @@ npm/handtrue/bin/handtrue.js text eol=lf
 *.rs    text eol=lf
 *.toml  text eol=lf
 *.md    text eol=lf
+*.svg   text eol=lf
 *.yml   text eol=lf
 *.yaml  text eol=lf
 *.json  text eol=lf
@@ -20,6 +21,7 @@ npm/handtrue/bin/handtrue.js text eol=lf
 
 # Binary assets: never touched.
 *.png   binary
+*.gif   binary
 *.db    binary
 *.tar.gz binary
 *.zip   binary
