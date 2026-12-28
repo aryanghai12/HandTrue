@@ -126,5 +126,5 @@ no telemetry. A failure inside HandTrue never stops your work.
 ## More
 
 [Guide](docs/PICKUP.md) · [Architecture](docs/ARCHITECTURE.md) ·
-[Troubleshooting](docs/TROUBLESHOOTING.md) · [Product plan](docs/PRODUCT_PLAN.md) ·
+[Troubleshooting](docs/TROUBLESHOOTING.md) ·
 [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [License: MIT](LICENSE)

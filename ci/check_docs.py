@@ -25,8 +25,7 @@ def main() -> int:
                            capture_output=True, text=True).stdout.split("\0")
     broken = checked = 0
     for name in files:
-        # The first build specifications, kept as they were.
-        if not name or name.startswith("prompts doc/"):
+        if not name:
             continue
         source = ROOT / name
         for link in LINK.findall(source.read_text(encoding="utf-8")):

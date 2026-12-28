@@ -11,7 +11,6 @@
 | [GUARANTEES.md](GUARANTEES.md) | what is promised, how it is checked, and what is not |
 | [BENCHMARK.md](BENCHMARK.md) | what finishing a task costs by pickup, reopening, compacting and starting blank |
 | [../SECURITY.md](../SECURITY.md) | what is stored, redaction, residual risks |
-| [PRODUCT_PLAN.md](PRODUCT_PLAN.md) | what HandTrue is for, and the plan |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | building, testing, layout |
 | [RELEASING.md](RELEASING.md), [E2E_CHECKLIST.md](E2E_CHECKLIST.md) | releasing |
 | [../DECISIONS.md](../DECISIONS.md) | every design decision (append-only) |

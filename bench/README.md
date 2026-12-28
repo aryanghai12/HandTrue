@@ -31,8 +31,7 @@ allowance. When the allowance runs out it stops; the same command goes on later.
 It does not read or change your settings, hooks or plugins, and removes the
 transcripts it made.
 
-The targets are the [plan's](../docs/PRODUCT_PLAN.md#how-we-prove-it-works), set
-before any run. Results: [docs/BENCHMARK.md](../docs/BENCHMARK.md). claude-mem and
+The targets were set before any run. Results: [docs/BENCHMARK.md](../docs/BENCHMARK.md). claude-mem and
 super-token-saver are not measured.
 
 The benchmarks of features removed after 0.1.2, with their results, are in the

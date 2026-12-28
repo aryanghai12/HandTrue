@@ -60,7 +60,7 @@ REPO_ROOT = HERE.parent.parent
 
 ARMS = ("pickup", "fresh", "reopen", "summary")
 
-# Set in docs/PRODUCT_PLAN.md ("How we prove it works") before any run.
+# Set before any run.
 TARGET_SAVING = 0.25
 TARGET_REREAD = 60_000
 #: Fewer complete replicates than this decide nothing.

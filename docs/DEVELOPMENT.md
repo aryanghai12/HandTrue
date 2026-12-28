@@ -32,7 +32,6 @@ compiler: a build that only relinks succeeds, and a clean one fails with
 | `scripts/` | `smoke.py`, end to end against the release binary; `outcome_corpus.py`, which records test-runner outputs |
 | `ci/` | checks: no network code, one version everywhere, documentation links, installers |
 | `install/`, `npm/handtrue/` | installers; the npm launcher |
-| `prompts doc/` | the first build specifications, which `§` numbers in `DECISIONS.md` refer to; historical |
 
 ## Building
 
