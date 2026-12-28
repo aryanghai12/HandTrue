@@ -1,7 +1,8 @@
 # DECISIONS.md
 
-Every place where `prompts doc/BUILD_PROMPT_v0.1.md` was ambiguous, plus each
-deviation from its letter, with a one-line rationale. The spec's tie-breaker
+Every place where the first build specification was ambiguous, plus each
+deviation from its letter, with a one-line rationale. That specification is not
+part of this repository; `§` numbers refer to its sections. The spec's tie-breaker
 order is applied throughout: (1) never block or visibly disturb Claude Code,
 (2) preserve data, (3) choose the simplest option.
 

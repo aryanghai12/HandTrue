@@ -26,7 +26,7 @@ hour.
   repository says so; only the conversation did.
 - **Re-reading** after a pickup took 1,000 to 4,700 tokens before the first edit.
 
-| Target, set in the [plan](PRODUCT_PLAN.md#how-we-prove-it-works) before the run | Result |
+| Target, set before the run | Result |
 |---|---|
 | At least 25% cheaper to finish than reopening | met: 86% to 87% |
 | Correct no less often than reopening | met: 4 of 4 each |
